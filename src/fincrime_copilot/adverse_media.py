@@ -35,7 +35,45 @@ RISK_TERMS = {
 
 def fetch_news(entity: str, context: str = "", max_records: int = 50, timespan: str = "3months",
                opener=None) -> list[dict]:
-    """Search free GDELT news for the entity plus adverse-media terms."""
+    """Search free news (Bing News RSS primary, GDELT fallback) for adverse media."""
+    if opener is None:
+        articles = _fetch_bing_rss(entity, context, max_records)
+        if articles:
+            return articles
+    return _fetch_gdelt(entity, context, max_records, timespan, opener)
+
+
+def _fetch_bing_rss(entity: str, context: str = "", max_records: int = 50) -> list[dict]:
+    import html as html_lib
+    import xml.etree.ElementTree as ET
+    query = f'"{entity}" {context} (fraud OR corruption OR sanctions OR investigation OR arrested OR lawsuit OR scam OR bribery)'
+    url = "https://www.bing.com/news/search?" + urllib.parse.urlencode({"q": query, "format": "rss"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            root = ET.fromstring(resp.read())
+    except Exception:
+        return []
+    articles = []
+    for item in root.iter("item"):
+        title = html_lib.unescape((item.findtext("title") or "").strip())
+        link = (item.findtext("link") or "").strip()
+        real = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get("url", [link])[0]
+        if not title:
+            continue
+        articles.append({
+            "title": title, "url": real,
+            "domain": urllib.parse.urlparse(real).hostname or "",
+            "language": "", "seen_date": (item.findtext("pubDate") or "").strip(),
+            "risk_score": sum(w for term, w in RISK_TERMS.items() if term in title.lower()),
+        })
+        if len(articles) >= max_records:
+            break
+    return sorted(articles, key=lambda x: -x["risk_score"])
+
+
+def _fetch_gdelt(entity: str, context: str = "", max_records: int = 50, timespan: str = "3months",
+                 opener=None) -> list[dict]:
     terms = "(fraud OR corruption OR sanctions OR investigation OR arrested OR lawsuit OR scam OR bribery)"
     query = f'"{entity}" {context} {terms}'.strip()
     params = urllib.parse.urlencode({
