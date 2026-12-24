@@ -55,7 +55,7 @@ def test_policy_assistant_refuses_to_guess():
 def test_real_database_pipeline_with_fixture_sources(tmp_path=None):
     import tempfile
     from fincrime_copilot.database import build_database, screen_database, database_stats
-    sdn = b'20157,"KIM, Jong Un",individual,DPRK3,-0-,-0-,-0-,-0-,-0-,-0-,-0-,-0-\n'
+    sdn = b'20157,"KIM, Jong Un",individual,DPRK3,-0-,-0-,-0-,-0-,-0-,-0-,-0-,"DOB 08 Jan 1984; nationality North Korea"\n'
     alt = b'20157,1,aka,"KIM, Jong-un",-0-\n'
     un = b'''<CONSOLIDATED_LIST><INDIVIDUALS><INDIVIDUAL>
       <DATAID>1</DATAID><FIRST_NAME>TEST</FIRST_NAME><SECOND_NAME>PERSON</SECOND_NAME>
@@ -93,6 +93,13 @@ def test_real_database_pipeline_with_fixture_sources(tmp_path=None):
         assert hits and hits[0]["band"] == "ESCALATE" and hits[0]["source"] == "OFAC SDN"
         assert screen_database(db, "Alex Ng") == []
         assert database_stats(db)["flags_recorded"] >= 1
+        from fincrime_copilot.database import export_web_json
+        out = f"{tmp}/watchlist.json"
+        assert export_web_json(db, out)["names"] == 7
+        rows = json.loads(Path(out).read_text())["names"]
+        assert all(len(r) == 7 for r in rows)  # name,list,program,entity,type,listed,remarks
+        kim = next(r for r in rows if r[3] == "KIM, Jong Un")
+        assert kim[4] == "individual" and "DOB 08 Jan 1984" in kim[6]
 
 
 def test_adverse_media_report_with_mocks():
@@ -123,3 +130,34 @@ def test_adverse_media_report_with_mocks():
     assert report["overall_risk"] == "HIGH" and report["articles_reviewed"] == 2
     assert captured["auth"] == "Bearer test-key"
     assert "ONLY the provided articles" in captured["body"]["messages"][0]["content"]
+
+
+def test_guardian_optional_and_hkma_filter():
+    import io
+    from fincrime_copilot.adverse_media import fetch_guardian, fetch_hkma, sort_sources
+    assert fetch_guardian("Example Corp", api_key="") == []  # optional until key added
+    guardian = json.dumps({"response": {"results": [
+        {"webTitle": "Example Corp fined over fraud", "webUrl": "https://theguardian.com/1",
+         "webPublicationDate": "2026-12-20T00:00:00Z",
+         "fields": {"trailText": "Regulator <b>fine</b> announced."}}]}}).encode()
+    seen = {}
+    def fake_guardian(req):
+        seen["url"] = req.full_url
+        return io.BytesIO(guardian)
+    arts = fetch_guardian("Example Corp", api_key="test-key", opener=fake_guardian)
+    assert arts[0]["publisher"] == "The Guardian" and arts[0]["type"] == "news"
+    assert arts[0]["date"] == "2026-12-20" and "fine" in arts[0]["snippet"]
+    assert "show-fields=trailText" in seen["url"] and "order-by=relevance" in seen["url"]
+
+    hkma = json.dumps({"result": {"records": [
+        {"title": "HKMA takes action against Example Bank", "link": "https://hkma.gov.hk/1", "date": "2026-12-01"},
+        {"title": "Exchange Fund Bills Tender Results", "link": "https://hkma.gov.hk/2", "date": "2026-12-02"},
+    ]}}).encode()
+    arts = fetch_hkma("Example Bank", opener=lambda req: io.BytesIO(hkma))
+    assert len(arts) == 1 and arts[0]["type"] == "regulator" and "HKMA" in arts[0]["publisher"]
+
+    ordered = sort_sources([
+        {"type": "encyclopaedia", "date": "2026-12-01", "risk_score": 9},
+        {"type": "news", "date": "2020-01-01", "risk_score": 0},
+        {"type": "regulator", "date": "2019-01-01", "risk_score": 0}])
+    assert [a["type"] for a in ordered] == ["regulator", "news", "encyclopaedia"]

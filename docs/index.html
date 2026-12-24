@@ -20,6 +20,12 @@
   .match { border-top:1px solid #8883; padding:12px 0; }
   .match:first-child { border-top:none; }
   .researchBtn { background:#1565c0; padding:5px 12px; margin-left:10px; font-size:.92rem; vertical-align:middle; }
+  .badge { display:inline-block; background:#1565c022; border:1px solid #1565c066; color:inherit;
+           border-radius:999px; padding:1px 8px; font-size:.8rem; margin:2px 2px 2px 0; }
+  .fields { display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin:10px 0; }
+  .fields label { font-size:.9rem; opacity:.85; display:block; }
+  .fields input { width:auto; }
+  .caseBtn { background:#37474f; padding:6px 12px; margin:8px 8px 0 0; font-size:.92rem; }
   .report { border:1px solid #1565c066; border-radius:10px; padding:12px 14px; margin:10px 0 4px; }
   .progressWrap { background:#8883; border-radius:999px; height:12px; overflow:hidden; margin:10px 0 6px; }
   .progressBar { height:100%; width:0%; border-radius:999px; background:linear-gradient(90deg,#1565c0,#42a5f5);
@@ -39,9 +45,14 @@
 
   <section>
     <h2>🔎 Name screening</h2>
-    <p>Screen against the real watchlist database — US OFAC, UN, EU and UK sanctions lists (95,579 names &amp; aliases). Try <code>Kim Jong Un</code> or <code>Vladimir Putin</code> — or your own name.</p>
-    <input id="name" value="Kim Jong Un" aria-label="Customer name">
-    <button id="screenBtn">Screen</button>
+    <p>Screen against the real watchlist database — US OFAC, UN, EU and UK sanctions lists (95,000+ names &amp; aliases, with DOB/nationality/listing details where published). Try <code>Kim Jong Un</code> or <code>Vladimir Putin</code> — or your own name.</p>
+    <div class="fields">
+      <div><label for="name">Customer name</label><input id="name" value="Kim Jong Un"></div>
+      <div><label for="dob">Date of birth (optional)</label><input id="dob" type="date"></div>
+      <div><label for="nat">Nationality (optional)</label><input id="nat" placeholder="e.g. Russia" style="width:150px"></div>
+      <button id="screenBtn">Screen</button>
+    </div>
+    <p><small>Optional DOB/nationality refine the score with a stated reason — a mismatch lowers it but never auto-clears a match.</small></p>
     <div id="screenOut" aria-live="polite"></div>
   </section>
 
@@ -49,7 +60,7 @@
 </main>
 <script>
 const RESEARCH_API = "https://hk-fincrime-copilot-proxy.s128302.workers.dev/research";
-let WATCHLIST = [["KIM, Jong Un","OFAC SDN","DPRK3","KIM, Jong Un"]];
+let WATCHLIST = [["KIM, Jong Un","OFAC SDN","DPRK3","KIM, Jong Un","individual","","DOB 08 Jan 1984"]];
 let DATA_NOTE = "Loading real watchlist database…";
 fetch("watchlist.json?v=" + new Date().toISOString().slice(0,10)).then(r=>r.json()).then(d=>{
   WATCHLIST = d.names;
@@ -69,30 +80,121 @@ const researchName = entity => {
   const parts = entity.split(",");
   return parts.length > 1 ? (parts.slice(1).join(" ").trim() + " " + parts[0].trim()) : entity;
 };
+const MONTHS = {jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+function parseDob(remarks) {
+  if (!remarks) return "";
+  let m = remarks.match(/DOB[:\s]*(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(\d{4})/i)
+       || remarks.match(/date of birth[:\s]*(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(\d{4})/i);
+  if (m && MONTHS[m[2].slice(0,3).toLowerCase()])
+    return `${m[3]}-${String(MONTHS[m[2].slice(0,3).toLowerCase()]).padStart(2,"0")}-${m[1].padStart(2,"0")}`;
+  m = remarks.match(/DOB[:\s]*(\d{4})-(\d{2})-(\d{2})/i);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = remarks.match(/DOB[:\s]*(\d{4})\b/i);
+  return m ? m[1] : "";
+}
+function parseNationality(remarks) {
+  const m = (remarks || "").match(/(?:nationality|citizen(?:ship)?)[:\s]+([A-Za-z][A-Za-z .'-]{1,30}?)(?:;|,|$)/i);
+  return m ? m[1].trim() : "";
+}
+let CARDS = [], SCREENED = {};
 document.getElementById("screenBtn").onclick = () => {
-  const c = tokens(document.getElementById("name").value);
-  const rows = WATCHLIST.map(([name,list,program,entity])=>{
+  const query = document.getElementById("name").value;
+  const dobIn = document.getElementById("dob").value;
+  const natIn = document.getElementById("nat").value.trim().toLowerCase();
+  SCREENED = { name: query, dob: dobIn, nationality: document.getElementById("nat").value.trim() };
+  const c = tokens(query);
+  const rows = WATCHLIST.map(([name,list,program,entity,type,listed,remarks])=>{
     const w = tokens(name);
     if(!c.some(t=>w.includes(t))) return null;
     const same = [...c].sort().join(" ")===[...w].sort().join(" ");
     let score = same ? 0.97 : c.reduce((s,t)=>s+Math.max(...w.map(x=>sim(t,x))),0)/Math.max(c.length,1);
     if (c.length < w.length) score = Math.min(score, 0.89); // partial name: review, never auto-escalate
-    return {name,list,program,entity,score};
+    return {name,list,program,entity,type:type||"",listed:listed||"",remarks:remarks||"",score};
   }).filter(r=>r&&r.score>=0.78).sort((a,b)=>b.score-a.score);
-  const shown = rows.slice(0, 10);
-  document.getElementById("screenOut").innerHTML = (rows.length
-    ? shown.map((r,i)=>`<div class="match"><span class="band ${band(r.score)}">${band(r.score)}</span> <strong>${esc(r.entity)}</strong><button class="researchBtn" data-entity="${esc(researchName(r.entity))}" data-target="report-${i}">🔎 Research / details</button><br>
-        matched “${esc(r.name)}” (${esc(r.list)}${r.program?", "+esc(r.program):""}) — score ${r.score.toFixed(2)}<br>
+
+  // Group the same person across lists into one card (key: matched-name tokens).
+  const groups = new Map();
+  for (const r of rows) {
+    const key = [...tokens(r.name)].sort().join(" ");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  CARDS = [...groups.values()].map(rs => {
+    const best = rs[0];
+    const dob = rs.map(r=>parseDob(r.remarks)).find(Boolean) || "";
+    const nat = rs.map(r=>parseNationality(r.remarks)).find(Boolean) || "";
+    let score = best.score; const reasons = [];
+    if (dobIn) {
+      if (dob && dob === dobIn) { score = Math.min(0.99, score + 0.05); reasons.push(`DOB matches list (${dob}) +0.05`); }
+      else if (dob && dob.length === 4 && dob === dobIn.slice(0,4)) { score = Math.min(0.99, score + 0.02); reasons.push(`birth year matches list (${dob}) +0.02`); }
+      else if (dob) { score = Math.max(0.65, score - 0.08); reasons.push(`DOB differs from list (${dob}) −0.08, not auto-cleared`); }
+      else reasons.push("no DOB published on list — no DOB adjustment");
+    }
+    if (natIn) {
+      if (nat && nat.toLowerCase().includes(natIn)) { score = Math.min(0.99, score + 0.03); reasons.push(`nationality matches list (${nat}) +0.03`); }
+      else if (nat) { score = Math.max(0.65, score - 0.04); reasons.push(`nationality differs from list (${nat}) −0.04, not auto-cleared`); }
+      else reasons.push("no nationality published on list — no nationality adjustment");
+    }
+    return { entity: best.entity, score, nameScore: best.score, reasons, dob, nat,
+             lists: [...new Set(rs.map(r=>r.list))],
+             programs: [...new Set(rs.map(r=>r.program).filter(Boolean))],
+             matched: [...new Set(rs.map(r=>r.name))],
+             type: rs.map(r=>r.type).find(Boolean) || "",
+             listed: rs.map(r=>r.listed).find(Boolean) || "",
+             remarks: rs.map(r=>r.remarks).sort((a,b)=>b.length-a.length)[0] || "" };
+  }).sort((a,b)=>b.score-a.score);
+  const shown = CARDS.slice(0, 10);
+  document.getElementById("screenOut").innerHTML = (CARDS.length
+    ? shown.map((r,i)=>`<div class="match"><span class="band ${band(r.score)}">${band(r.score)}</span> <strong>${esc(r.entity)}</strong><button class="researchBtn" data-idx="${i}" data-target="report-${i}">🔎 Research / details</button><br>
+        ${r.lists.map(l=>`<span class="badge">${esc(l)}</span>`).join("")}
+        ${r.programs.length?`<span class="badge">${esc(r.programs.join(" · "))}</span>`:""}<br>
+        matched “${esc(r.matched.join("” / “"))}” — score ${r.score.toFixed(2)}${r.reasons.length?` <small>(${esc(r.reasons.join("; "))})</small>`:""}<br>
+        <small>${[r.type&&("type: "+r.type), r.dob&&("DOB: "+r.dob), r.nat&&("nationality: "+r.nat), r.listed&&("listed: "+r.listed)].filter(Boolean).map(esc).join(" · ")}</small>
+        ${r.remarks?`<details><summary><small>List remarks</small></summary><small>${esc(r.remarks)}</small></details>`:""}
         <small>Romanisation aliases canonicalised; order-insensitive token match. Decision support only — verify identity before acting.</small>
         <div id="report-${i}"></div></div>`).join("")
-      + (rows.length > shown.length ? `<p><small>Showing top ${shown.length} of ${rows.length} potential matches — add more of the full name to narrow down.</small></p>` : "")
+      + (CARDS.length > shown.length ? `<p><small>Showing top ${shown.length} of ${CARDS.length} potential matches — add more of the full name to narrow down.</small></p>` : "")
     : `<p><span class="band CLEAR">CLEAR</span> No watchlist match above threshold.</p>`)
     + `<p><small>${esc(DATA_NOTE)}</small></p>`;
   document.querySelectorAll(".researchBtn").forEach(btn => btn.onclick = () => research(btn));
 };
+function caseReportHtml(card, d) {
+  const ts = new Date().toISOString();
+  const findings = (d.findings || []).map(f =>
+    `<li><strong>${esc(f.category)}</strong> (${esc(f.status || "allegation")}): ${esc(f.description)} ${(f.citations || []).map(c => "[" + esc(c) + "]").join(" ")}</li>`).join("");
+  const actions = (d.recommended_actions || []).map(a => `<li>${esc(a)}</li>`).join("");
+  const sources = (d.sources || []).map((s,i) =>
+    `<li>[${i+1}] (${esc(s.type || "news")}) <a href="${esc(s.url)}">${esc(s.title)}</a> — ${esc(s.publisher || s.domain || "")} ${esc(s.date || s.seen_date || "")}</li>`).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Case report — ${esc(card.entity)}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:800px;margin:40px auto;padding:0 20px;line-height:1.55}
+.badge{border:1px solid #888;border-radius:999px;padding:1px 8px;font-size:.85rem}footer{opacity:.75;font-size:.9rem}</style></head><body>
+<h1>HK Financial Crime AI Copilot — case report</h1>
+<p>Generated ${esc(ts)} · Portfolio demonstration, not a production screening system.</p>
+<h2>Screened customer</h2>
+<p>Name: <strong>${esc(SCREENED.name)}</strong>${SCREENED.dob?` · DOB: ${esc(SCREENED.dob)}`:""}${SCREENED.nationality?` · Nationality: ${esc(SCREENED.nationality)}`:""}</p>
+<h2>Potential match</h2>
+<p><strong>${esc(card.entity)}</strong> — score ${card.score.toFixed(2)} (${band(card.score)})<br>
+Lists: ${card.lists.map(l=>`<span class="badge">${esc(l)}</span>`).join(" ")}
+${card.programs.length?`<br>Programme: ${esc(card.programs.join(" · "))}`:""}
+<br>Matched name(s): ${esc(card.matched.join(" / "))}
+${card.dob?`<br>DOB on list: ${esc(card.dob)}`:""}${card.nat?`<br>Nationality on list: ${esc(card.nat)}`:""}
+${card.listed?`<br>Listed: ${esc(card.listed)}`:""}${card.type?`<br>Type: ${esc(card.type)}`:""}
+${card.reasons.length?`<br>Score adjustments: ${esc(card.reasons.join("; "))}`:""}
+${card.remarks?`<br>List remarks: ${esc(card.remarks)}`:""}</p>
+<h2>AI due-diligence report</h2>
+<p>Overall risk: <strong>${esc(d.overall_risk)}</strong> · Identity confidence: ${esc(d.identity_confidence)} · ${esc(d.articles_reviewed)} sources reviewed</p>
+<p>${esc(d.summary || "")}</p>
+${findings?`<h3>Findings</h3><ul>${findings}</ul>`:""}
+${actions?`<h3>Recommended actions</h3><ul>${actions}</ul>`:""}
+${sources?`<h3>Sources</h3><ol>${sources}</ol>`:""}
+<footer>${esc(d.guardrail || "")} ${esc(d.limitations || "")}</footer>
+</body></html>`;
+}
 async function research(btn) {
   const out = document.getElementById(btn.dataset.target);
-  const entity = btn.dataset.entity;
+  const card = CARDS[+btn.dataset.idx];
+  const entity = researchName(card.entity);
   btn.disabled = true; btn.textContent = "⏳ Researching…";
   out.innerHTML = `<div class="report" role="status" aria-live="polite">
     <p><span class="spinner"></span>Researching <strong>${esc(entity)}</strong> — <span class="stage">starting…</span></p>
@@ -100,7 +202,7 @@ async function research(btn) {
     <p><small><span class="pct">0%</span> · <span class="elapsed">0s</span> elapsed · usually takes 10–30 seconds, please keep this page open</small></p></div>`;
   const bar = out.querySelector(".progressBar"), stage = out.querySelector(".stage"),
         pct = out.querySelector(".pct"), elapsed = out.querySelector(".elapsed");
-  const stages = [[0,"connecting to research service…"],[15,"retrieving news & sources…"],
+  const stages = [[0,"connecting to research service…"],[15,"retrieving news & regulator sources…"],
                   [45,"AI reading sources and checking identity…"],[75,"drafting cited due-diligence report…"],
                   [90,"almost done — finalising…"]];
   const t0 = Date.now(); let progress = 0;
@@ -118,7 +220,7 @@ async function research(btn) {
       `<li><strong>${esc(f.category)}</strong> (${esc(f.status || "allegation")}): ${esc(f.description)} ${(f.citations || []).map(c => "[" + esc(c) + "]").join(" ")}</li>`).join("");
     const actions = (d.recommended_actions || []).map(a => `<li>${esc(a)}</li>`).join("");
     const sources = (d.sources || []).slice(0, 10).map((s,i) =>
-      `<li>[${i+1}] <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a> <small>(${esc(s.domain)})</small></li>`).join("");
+      `<li>[${i+1}] <span class="badge">${esc(s.type || "news")}</span> <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a> <small>(${esc(s.publisher || s.domain || "")}${(s.date || s.seen_date) ? ", " + esc(s.date || s.seen_date) : ""})</small></li>`).join("");
     out.innerHTML = `<div class="report">
       <p><span class="band ${d.overall_risk === "HIGH" ? "ESCALATE" : d.overall_risk === "MEDIUM" ? "REVIEW" : "CLEAR"}">${esc(d.overall_risk)}</span>
       <strong>${esc(d.entity)}</strong> — identity confidence ${esc(d.identity_confidence)}, ${esc(d.articles_reviewed)} sources reviewed</p>
@@ -126,7 +228,21 @@ async function research(btn) {
       ${findings ? `<p><strong>Findings</strong></p><ul>${findings}</ul>` : ""}
       ${actions ? `<p><strong>Recommended actions</strong></p><ul>${actions}</ul>` : ""}
       ${sources ? `<p><strong>Sources</strong></p><ol>${sources}</ol>` : ""}
-      <p><small>${esc(d.guardrail || "")} ${esc(d.limitations || "")}</small></p></div>`;
+      <p><small>${esc(d.guardrail || "")} ${esc(d.limitations || "")}</small></p>
+      <button class="caseBtn" id="dl-${btn.dataset.idx}">⬇ Download case report</button>
+      <button class="caseBtn" id="pr-${btn.dataset.idx}">🖨 Print</button></div>`;
+    const html = caseReportHtml(card, d);
+    document.getElementById("dl-" + btn.dataset.idx).onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([html], {type: "text/html"}));
+      a.download = "case-report-" + entity.replace(/\W+/g, "-").toLowerCase() + ".html";
+      a.click(); URL.revokeObjectURL(a.href);
+    };
+    document.getElementById("pr-" + btn.dataset.idx).onclick = () => {
+      const w = window.open("", "_blank");
+      if (!w) { alert("Pop-up blocked — use Download case report instead."); return; }
+      w.document.write(html); w.document.close(); w.focus(); w.print();
+    };
   } catch (e) {
     out.innerHTML = `<div class="report"><p>Research failed: ${esc(e.message)}. Please try again.</p></div>`;
   } finally {

@@ -104,7 +104,7 @@ def parse_un(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
             ent_id = f"un:{ref}"
             entities.append({"id": ent_id, "source": "UN Security Council", "name": name,
                              "entity_type": kind, "program": text(node, "UN_LIST_TYPE"),
-                             "remarks": text(node, "COMMENTS1"), "listed_on": text(node, "LISTED_ON")})
+                             "remarks": _with_identity(text(node, "COMMENTS1"), node), "listed_on": text(node, "LISTED_ON")})
             names.append({"entity_id": ent_id, "name": name, "is_alias": 0})
             for alias in node.findall(".//ALIAS_NAME"):
                 alias_name = _clean(alias.text)
@@ -128,6 +128,34 @@ def _child_text(node, name):
     return ""
 
 
+def _identity_details(node) -> str:
+    """Collect DOB/nationality/citizenship from structured descendant fields/attrs."""
+    found = []
+    for el in node.iter():
+        tag = _local(el.tag).lower()
+        items = [(tag, _clean(el.text))]
+        items += [(k.lower(), _clean(v)) for k, v in el.attrib.items()]
+        for key, value in items:
+            if not value or len(value) > 80:
+                continue
+            if "birth" in key or key in {"dob", "dateofbirth"}:
+                found.append(f"DOB {value}")
+            elif "nationality" in key or "citizenship" in key or key == "citizen":
+                found.append(f"nationality {value}")
+    seen, out = set(), []
+    for f in found:
+        if f.lower() not in seen:
+            seen.add(f.lower()); out.append(f)
+    return "; ".join(out[:4])
+
+
+def _with_identity(remarks: str, node) -> str:
+    details = _identity_details(node)
+    if details and details.split()[0].lower() not in remarks.lower():
+        return f"{details}; {remarks}".strip("; ")
+    return remarks
+
+
 def parse_ofac_consolidated(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
     root = ET.fromstring(xml_bytes)
     entities, names = [], []
@@ -143,7 +171,7 @@ def parse_ofac_consolidated(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
         ent_id = f"ofac-cons:{uid}"
         entities.append({"id": ent_id, "source": "OFAC Consolidated (non-SDN)", "name": name,
                          "entity_type": _child_text(entry, "sdnType"), "program": ";".join(programs),
-                         "remarks": _child_text(entry, "remarks"), "listed_on": ""})
+                         "remarks": _with_identity(_child_text(entry, "remarks"), entry), "listed_on": ""})
         names.append({"entity_id": ent_id, "name": name, "is_alias": 0})
         for aka_list in _children(entry, "akaList"):
             for aka in _children(aka_list, "aka"):
@@ -178,7 +206,7 @@ def parse_eu(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
         ent_id = f"eu:{ref}"
         entities.append({"id": ent_id, "source": "EU Consolidated (FSF)", "name": primary,
                          "entity_type": subject[0].get("code", "") if subject else "",
-                         "program": programme, "remarks": _child_text(entry, "remark"), "listed_on": ""})
+                         "program": programme, "remarks": _with_identity(_child_text(entry, "remark"), entry), "listed_on": ""})
         seen = set()
         for alias, _strong in aliases:
             if alias.lower() in seen:
@@ -209,7 +237,7 @@ def parse_uk(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
         entities.append({"id": ent_id, "source": "UK Sanctions List", "name": primary,
                          "entity_type": _child_text(entry, "IndividualEntityShip"),
                          "program": _child_text(entry, "RegimeName"),
-                         "remarks": _child_text(entry, "OtherInformation"),
+                         "remarks": _with_identity(_child_text(entry, "OtherInformation"), entry),
                          "listed_on": _child_text(entry, "DateDesignated")})
         seen = set()
         for alias, _type in parsed:
@@ -327,9 +355,13 @@ def export_web_json(db_path: str | Path, out_path: str | Path) -> dict:
     """Export a compact name index for the static GitHub Pages demo."""
     conn = sqlite3.connect(db_path)
     try:
-        rows = conn.execute(
-            "SELECT n.name, e.source, e.program, e.name FROM names n JOIN entities e ON e.id=n.entity_id"
+        raw = conn.execute(
+            "SELECT n.name, e.source, e.program, e.name, e.entity_type, e.listed_on, e.remarks"
+            " FROM names n JOIN entities e ON e.id=n.entity_id"
         ).fetchall()
+        # [name, list, program, entity, entity_type, listed_on, remarks<=240 chars]
+        rows = [[r[0], r[1], r[2], r[3], r[4] or "", r[5] or "",
+                 " ".join((r[6] or "").split())[:240]] for r in raw]
         meta = dict(conn.execute("SELECT key, value FROM meta"))
     finally:
         conn.close()

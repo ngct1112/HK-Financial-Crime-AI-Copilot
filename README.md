@@ -70,7 +70,7 @@ A scheduled GitHub Action (`.github/workflows/refresh-data.yml`) rebuilds the da
 
 ## Adverse-media & entity research (v4, DeepSeek)
 
-Free GDELT news retrieval (no key) + DeepSeek LLM structured due-diligence report:
+Guardian/HKMA/Bing/GDELT news retrieval + DeepSeek LLM structured due-diligence report:
 overall risk, identity-confidence grade, cited findings with allegation status,
 recommended actions and limitations. The LLM only summarises retrieved articles
 and must cite them; it never decides identity.
@@ -86,6 +86,32 @@ the key as a Worker secret (`wrangler secret put DEEPSEEK_API_KEY`), so the key
 never reaches GitHub or the browser. Then set `RESEARCH_API` in `docs/index.html`
 to the Worker URL. **Never paste an API key into the repo, the page, or chat;
 rotate any key that has been shared in plain text.**
+
+## v6 — solid news, entity details, analyst workflow
+
+- **Solid news first.** Research now tries, in order: **The Guardian API**
+  (optional free developer key — proper dated news), **HKMA press releases**
+  (keyless official Hong Kong regulator source, titles matched to the entity),
+  then Bing News / GDELT / Hacker News / Wikipedia only to fill gaps.
+  Regulator and news sources rank before encyclopaedia background, and every
+  source shows publisher, date and type. Without a Guardian key everything
+  still works via HKMA + fallbacks.
+- **Entity details.** The web index now carries entity type, listing date and
+  list remarks (incl. DOB/nationality where published) per name. The demo
+  groups the same person across lists into one card with list badges.
+- **Analyst workflow.** Optional DOB + nationality inputs adjust the score
+  with a stated reason (match boosts, mismatch lowers, never auto-clears).
+  After research, **Download case report** (self-contained HTML: screened
+  name, match details, AI report, sources, timestamp, guardrail) or **Print**.
+
+Guardian key setup (free, optional): register at
+https://open-platform.theguardian.com/access/ , then store the key as a
+secret — never in the repo or page:
+
+```bash
+wrangler secret put GUARDIAN_API_KEY   # Cloudflare Worker (public demo)
+export GUARDIAN_API_KEY=...            # local CLI use
+```
 
 ## Interactive demo
 
