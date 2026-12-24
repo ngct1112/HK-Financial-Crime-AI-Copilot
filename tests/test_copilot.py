@@ -1,0 +1,52 @@
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from fincrime_copilot.rag import PolicyIndex
+from fincrime_copilot.risk import assess_transaction
+from fincrime_copilot.screening import screen, score_name
+
+ROOT = Path(__file__).resolve().parents[1]
+WATCHLIST = json.loads((ROOT / "data" / "watchlist.json").read_text())
+
+
+def test_mandarin_romanisation_matches_cantonese_watchlist_name():
+    matches = screen("Chen Tai Man", WATCHLIST)
+    assert matches and matches[0].watchlist_name == "Chan Tai Man"
+    assert matches[0].band == "ESCALATE"
+
+
+def test_name_order_does_not_matter():
+    score, _ = score_name("Mei Ling Wong", "Wong Mei Ling")
+    assert score >= 0.90
+
+
+def test_unrelated_name_clears():
+    assert screen("Alice Smith", WATCHLIST) == []
+
+
+def test_structuring_and_velocity_escalate():
+    tx = {"amount_hkd": 98_500, "counterparty_country": "MM", "tx_count_24h": 12, "new_counterparty": True}
+    result = assess_transaction(tx, [2_000, 3_500, 1_800, 4_200, 2_600, 3_100])
+    assert result.band == "ESCALATE"
+    assert any("structuring" in s for s in result.signals)
+
+
+def test_ordinary_transaction_clears():
+    tx = {"amount_hkd": 3_000, "counterparty_country": "HK", "tx_count_24h": 1}
+    assert assess_transaction(tx, [2_000, 3_500, 1_800, 4_200, 2_600]).band == "CLEAR"
+
+
+def test_policy_answer_is_cited():
+    index = PolicyIndex({"policies.md": (ROOT / "data" / "policies.md").read_text()})
+    result = index.answer("When must a name match be escalated?")
+    assert result["citations"]
+    assert "0.90" in result["answer"]
+
+
+def test_policy_assistant_refuses_to_guess():
+    index = PolicyIndex({"policies.md": (ROOT / "data" / "policies.md").read_text()})
+    result = index.answer("What is the cafeteria menu on Friday?")
+    assert result["citations"] == []
