@@ -1,0 +1,27 @@
+name: Refresh watchlist data
+on:
+  schedule:
+    - cron: "15 1 * * *"  # daily 09:15 HKT
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download OFAC SDN + UN lists and rebuild database
+        run: |
+          PYTHONPATH=src python -m fincrime_copilot.cli build-db
+          PYTHONPATH=src python -m fincrime_copilot.cli stats
+          PYTHONPATH=src python -m fincrime_copilot.cli export-web
+      - name: Commit refreshed demo index
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/watchlist.json
+          git diff --cached --quiet || git commit -m "Refresh OFAC + UN watchlist index"
+          git push
