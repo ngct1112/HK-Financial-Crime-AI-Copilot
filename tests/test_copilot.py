@@ -63,11 +63,32 @@ def test_real_database_pipeline_with_fixture_sources(tmp_path=None):
       <LISTED_ON>2020-01-01</LISTED_ON>
       <INDIVIDUAL_ALIAS><ALIAS_NAME>Test Alias</ALIAS_NAME></INDIVIDUAL_ALIAS>
     </INDIVIDUAL></INDIVIDUALS><ENTITIES></ENTITIES></CONSOLIDATED_LIST>'''
-    payloads = iter([sdn, alt, un])
+    eu = b"""<export xmlns="http://eu.europa.ec/fpi/fsd/export">
+      <sanctionEntity euReferenceNumber="EU.1.1" logicalId="1">
+        <regulation programme="TST"/><subjectType code="person"/>
+        <nameAlias wholeName="EU Test Person" strong="true"/>
+      </sanctionEntity></export>"""
+    uk = b"""<Designations><Designation><UniqueID>TST0001</UniqueID>
+      <Names><Name><Name6>UK TEST PERSON</Name6><NameType>Primary Name</NameType></Name></Names>
+      <RegimeName>Test Regulations</RegimeName><IndividualEntityShip>Individual</IndividualEntityShip>
+    </Designation></Designations>"""
+    cons = b"""<sdnList xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">
+      <sdnEntry><uid>999</uid><firstName>Cons</firstName><lastName>PERSON</lastName>
+      <sdnType>Individual</sdnType><programList><program>NS-TEST</program></programList>
+      </sdnEntry></sdnList>"""
+    def fake_fetch(url):
+        if url.endswith("sdn.csv"): return sdn
+        if url.endswith("alt.csv"): return alt
+        if "consolidated.xml" in url and "ofac" in url: return cons
+        if "scsanctions" in url: return un
+        if "webgate" in url: return eu
+        if "fcdo" in url: return uk
+        raise AssertionError(url)
     with tempfile.TemporaryDirectory() as tmp:
         db = f"{tmp}/watchlist.db"
-        summary = build_database(db, fetch=lambda url: next(payloads))
-        assert summary["entities"] == 2 and summary["names"] == 4
+        summary = build_database(db, fetch=fake_fetch)
+        assert summary["entities"] == 5 and summary["names"] == 7, summary
+        assert summary["failures"] == {}
         hits = screen_database(db, "Kim Jong Un")
         assert hits and hits[0]["band"] == "ESCALATE" and hits[0]["source"] == "OFAC SDN"
         assert screen_database(db, "Alex Ng") == []

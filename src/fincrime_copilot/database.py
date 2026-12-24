@@ -1,8 +1,10 @@
 """Real watchlist database built from free official sanctions sources.
 
 Sources (no API key, no cost):
-- US OFAC SDN list + aliases (public domain): sanctionslistservice.ofac.treas.gov
-- UN Security Council Consolidated List XML: scsanctions.un.org
+- US OFAC SDN + Consolidated (non-SDN) lists (public domain)
+- UN Security Council Consolidated List XML
+- EU Consolidated Financial Sanctions List (FSF), reuse with attribution
+- UK Sanctions List (FCDO), Open Government Licence v3.0
 
 The pipeline downloads both, normalises them into SQLite, and the flagging
 engine screens names against every primary name and alias with explainable
@@ -24,6 +26,9 @@ from .screening import band_for, canonical_tokens, normalise, score_name
 OFAC_SDN = "https://sanctionslistservice.ofac.treas.gov/api/publicationpreview/exports/sdn.csv"
 OFAC_ALT = "https://sanctionslistservice.ofac.treas.gov/api/publicationpreview/exports/alt.csv"
 UN_LIST = "https://scsanctions.un.org/resources/xml/en/consolidated.xml"
+OFAC_CONSOLIDATED = "https://sanctionslistservice.ofac.treas.gov/api/publicationpreview/exports/consolidated.xml"
+EU_LIST = "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw"
+UK_LIST = "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.xml"
 USER_AGENT = "HK-Financial-Crime-AI-Copilot/2.0 (portfolio project; contact via GitHub)"
 
 SCHEMA = """
@@ -108,12 +113,135 @@ def parse_un(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
     return entities, names
 
 
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _children(node, name):
+    return [c for c in node if _local(c.tag) == name]
+
+
+def _child_text(node, name):
+    for c in node:
+        if _local(c.tag) == name:
+            return _clean(c.text)
+    return ""
+
+
+def parse_ofac_consolidated(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
+    root = ET.fromstring(xml_bytes)
+    entities, names = [], []
+    for entry in root.iter():
+        if _local(entry.tag) != "sdnEntry":
+            continue
+        uid = _child_text(entry, "uid")
+        first, last = _child_text(entry, "firstName"), _child_text(entry, "lastName")
+        name = f"{last}, {first}".strip(", ") if first else last
+        if not uid or not name:
+            continue
+        programs = [ _clean(p.text) for pl in _children(entry, "programList") for p in _children(pl, "program")]
+        ent_id = f"ofac-cons:{uid}"
+        entities.append({"id": ent_id, "source": "OFAC Consolidated (non-SDN)", "name": name,
+                         "entity_type": _child_text(entry, "sdnType"), "program": ";".join(programs),
+                         "remarks": _child_text(entry, "remarks"), "listed_on": ""})
+        names.append({"entity_id": ent_id, "name": name, "is_alias": 0})
+        for aka_list in _children(entry, "akaList"):
+            for aka in _children(aka_list, "aka"):
+                af, al = _child_text(aka, "firstName"), _child_text(aka, "lastName")
+                alias = f"{al}, {af}".strip(", ") if af else al
+                if alias:
+                    names.append({"entity_id": ent_id, "name": alias, "is_alias": 1})
+    return entities, names
+
+
+def parse_eu(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
+    root = ET.fromstring(xml_bytes)
+    entities, names = [], []
+    for entry in root.iter():
+        if _local(entry.tag) != "sanctionEntity":
+            continue
+        ref = entry.get("euReferenceNumber") or entry.get("logicalId")
+        aliases = []
+        for na in _children(entry, "nameAlias"):
+            whole = _clean(na.get("wholeName")) or " ".join(
+                _clean(na.get(k)) for k in ("firstName", "middleName", "lastName") if _clean(na.get(k)))
+            if whole:
+                aliases.append((whole, na.get("strong") == "true"))
+        if not ref or not aliases:
+            continue
+        # Prefer a strong alias with a first+last name as the primary display name.
+        primary = next((a for a, strong in aliases if strong and " " in a), aliases[0][0])
+        programme = ""
+        for reg in _children(entry, "regulation"):
+            programme = _clean(reg.get("programme")) or programme
+        subject = _children(entry, "subjectType")
+        ent_id = f"eu:{ref}"
+        entities.append({"id": ent_id, "source": "EU Consolidated (FSF)", "name": primary,
+                         "entity_type": subject[0].get("code", "") if subject else "",
+                         "program": programme, "remarks": _child_text(entry, "remark"), "listed_on": ""})
+        seen = set()
+        for alias, _strong in aliases:
+            if alias.lower() in seen:
+                continue
+            seen.add(alias.lower())
+            names.append({"entity_id": ent_id, "name": alias, "is_alias": 0 if alias == primary else 1})
+    return entities, names
+
+
+def parse_uk(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
+    root = ET.fromstring(xml_bytes)
+    entities, names = [], []
+    for entry in root.iter():
+        if _local(entry.tag) != "Designation":
+            continue
+        uid = _child_text(entry, "UniqueID")
+        parsed = []
+        for names_node in _children(entry, "Names"):
+            for name_node in _children(names_node, "Name"):
+                parts = [_child_text(name_node, f"Name{i}") for i in range(1, 7)]
+                full = " ".join(p for p in parts if p)
+                if full:
+                    parsed.append((full, _child_text(name_node, "NameType")))
+        if not uid or not parsed:
+            continue
+        primary = next((n for n, t in parsed if t == "Primary Name"), parsed[0][0])
+        ent_id = f"uk:{uid}"
+        entities.append({"id": ent_id, "source": "UK Sanctions List", "name": primary,
+                         "entity_type": _child_text(entry, "IndividualEntityShip"),
+                         "program": _child_text(entry, "RegimeName"),
+                         "remarks": _child_text(entry, "OtherInformation"),
+                         "listed_on": _child_text(entry, "DateDesignated")})
+        seen = set()
+        for alias, _type in parsed:
+            if alias.lower() in seen:
+                continue
+            seen.add(alias.lower())
+            names.append({"entity_id": ent_id, "name": alias, "is_alias": 0 if alias == primary else 1})
+    return entities, names
+
+
 def build_database(db_path: str | Path, fetch=_fetch) -> dict:
     """Download OFAC + UN lists and rebuild the SQLite watchlist database."""
-    ofac_entities, ofac_names = parse_ofac(fetch(OFAC_SDN), fetch(OFAC_ALT))
-    un_entities, un_names = parse_un(fetch(UN_LIST))
-    entities = ofac_entities + un_entities
-    names = [n for n in ofac_names + un_names if n["name"]]
+    sources = [
+        ("OFAC SDN", lambda: parse_ofac(fetch(OFAC_SDN), fetch(OFAC_ALT))),
+        ("OFAC Consolidated (non-SDN)", lambda: parse_ofac_consolidated(fetch(OFAC_CONSOLIDATED))),
+        ("UN Security Council", lambda: parse_un(fetch(UN_LIST))),
+        ("EU Consolidated (FSF)", lambda: parse_eu(fetch(EU_LIST))),
+        ("UK Sanctions List", lambda: parse_uk(fetch(UK_LIST))),
+    ]
+    entities, names, source_counts, failures = [], [], {}, {}
+    for label, loader in sources:
+        try:
+            ents, nms = loader()
+        except Exception as exc:  # one source down must not kill the daily refresh
+            failures[label] = str(exc)
+            continue
+        entities += ents
+        names += nms
+        source_counts[label] = len(ents)
+    if not entities:
+        raise RuntimeError(f"all watchlist sources failed: {failures}")
+    names = [n for n in names if n["name"]]
     known = {e["id"] for e in entities}
     names = [n for n in names if n["entity_id"] in known]
 
@@ -130,12 +258,14 @@ def build_database(db_path: str | Path, fetch=_fetch) -> dict:
             [{**n, "normalised": normalise(n["name"])} for n in names])
         built_at = datetime.now(timezone.utc).isoformat()
         conn.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)",
-                         [("built_at", built_at), ("sources", "OFAC SDN + UN Security Council Consolidated List")])
+                         [("built_at", built_at),
+                          ("sources", "OFAC SDN + OFAC Consolidated + UN Security Council + EU FSF + UK Sanctions List"),
+                          ("source_failures", json.dumps(failures))])
         conn.commit()
     finally:
         conn.close()
-    return {"entities": len(entities), "names": len(names),
-            "ofac_entities": len(ofac_entities), "un_entities": len(un_entities), "built_at": built_at}
+    return {"entities": len(entities), "names": len(names), "by_source": source_counts,
+            "failures": failures, "built_at": built_at}
 
 
 def screen_database(db_path: str | Path, customer: str, threshold: float = 0.78,
