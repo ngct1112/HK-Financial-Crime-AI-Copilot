@@ -23,12 +23,12 @@
 <body>
 <main>
   <h1>HK Financial Crime AI Copilot</h1>
-  <p class="sub">Explainable name screening, transaction risk scoring and a cited policy assistant — by <strong>Alex Ng</strong>, Hong Kong. Synthetic data only. Free, no API keys.</p>
+  <p class="sub">Explainable name screening, transaction risk scoring and a cited policy assistant — by <strong>Alex Ng</strong>, Hong Kong. Real OFAC + UN sanctions data, refreshed from free official sources. No API keys.</p>
 
   <section>
     <h2>🔎 Name screening</h2>
-    <p>Try a Mandarin romanisation against the Cantonese watchlist entry, e.g. <code>Chen Tai Man</code> or <code>Mei Ling Wang</code>.</p>
-    <input id="name" value="Chen Tai Man" aria-label="Customer name">
+    <p>Screen against the real OFAC SDN + UN Security Council watchlist database (43,658 names & aliases). Try <code>Kim Jong Un</code> or <code>Vladimir Putin</code> — or your own name.</p>
+    <input id="name" value="Kim Jong Un" aria-label="Customer name">
     <button id="screenBtn">Screen</button>
     <div id="screenOut" aria-live="polite"></div>
   </section>
@@ -52,12 +52,13 @@
   <footer>Portfolio demonstration of method — not a production screening system. Source, tests and design notes are in the GitHub repository.</footer>
 </main>
 <script>
-const WATCHLIST = [
-  ["Chan Tai Man","synthetic-sanctions"],["Wong Mei Ling","synthetic-pep"],
-  ["Cheung Ka Ho","synthetic-sanctions"],["Lam Siu Ming","synthetic-adverse-media"],
-  ["Kwok Wai Keung","synthetic-sanctions"],["Ng Chi Keung","synthetic-pep"],
-  ["Ho Ka Yan","synthetic-adverse-media"],["Lee Wing Sze","synthetic-sanctions"]
-];
+let WATCHLIST = [["KIM, Jong Un","OFAC SDN","DPRK3","KIM, Jong Un"]];
+let DATA_NOTE = "Loading real watchlist database…";
+fetch("watchlist.json").then(r=>r.json()).then(d=>{
+  WATCHLIST = d.names;
+  DATA_NOTE = `Real database: ${d.names.length.toLocaleString()} names & aliases · ${d.sources} · built ${d.built_at.slice(0,10)}`;
+  document.getElementById("screenBtn").click();
+}).catch(()=>{ DATA_NOTE="Watchlist database failed to load — showing one sample entry."; });
 const ALIAS = {chen:"chan",wang:"wong",zhang:"cheung",lin:"lam",wu:"ng",guo:"kwok",li:"lee",he:"ho",xie:"tse",liu:"lau",zhou:"chow",liang:"leung",zeng:"tsang",yuan:"yuen"};
 const tokens = s => s.toLowerCase().replace(/[^a-z0-9 ]/g," ").split(/\s+/).filter(Boolean).map(t=>ALIAS[t]||t);
 function sim(a,b){ if(a===b) return 1; const m=a.length,n=b.length,dp=Array.from({length:m+1},(_,i)=>[i,...Array(n).fill(0)]);
@@ -67,15 +68,16 @@ function sim(a,b){ if(a===b) return 1; const m=a.length,n=b.length,dp=Array.from
 const band = s => s>=0.9?"ESCALATE":s>=0.78?"REVIEW":s>=0.65?"MONITOR":"CLEAR";
 document.getElementById("screenBtn").onclick = () => {
   const c = tokens(document.getElementById("name").value);
-  const rows = WATCHLIST.map(([name,list])=>{
+  const rows = WATCHLIST.map(([name,list,program,entity])=>{
     const w = tokens(name);
+    if(!c.some(t=>w.includes(t))) return null;
     const same = [...c].sort().join(" ")===[...w].sort().join(" ");
     const score = same ? 0.97 : c.reduce((s,t)=>s+Math.max(...w.map(x=>sim(t,x))),0)/Math.max(c.length,1);
-    return {name,list,score};
-  }).filter(r=>r.score>=0.65).sort((a,b)=>b.score-a.score);
-  document.getElementById("screenOut").innerHTML = rows.length
-    ? rows.map(r=>`<p><span class="band ${band(r.score)}">${band(r.score)}</span> <strong>${r.name}</strong> (${r.list}) — score ${r.score.toFixed(2)}<br><small>Romanisation aliases canonicalised; order-insensitive token match.</small></p>`).join("")
-    : `<p><span class="band CLEAR">CLEAR</span> No watchlist match above threshold.</p>`;
+    return {name,list,program,entity,score};
+  }).filter(r=>r&&r.score>=0.78).sort((a,b)=>b.score-a.score);
+  document.getElementById("screenOut").innerHTML = (rows.length
+    ? rows.map(r=>`<p><span class="band ${band(r.score)}">${band(r.score)}</span> <strong>${r.entity}</strong> — matched “${r.name}” (${r.list}${r.program?", "+r.program:""}) — score ${r.score.toFixed(2)}<br><small>Romanisation aliases canonicalised; order-insensitive token match. Decision support only — verify identity before acting.</small></p>`).join("")
+    : `<p><span class="band CLEAR">CLEAR</span> No watchlist match above threshold.</p>`) + `<p><small>${DATA_NOTE}</small></p>`;
 };
 document.getElementById("riskBtn").onclick = () => {
   const amount=+document.getElementById("amount").value, country=document.getElementById("country").value.toUpperCase(),

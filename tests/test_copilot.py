@@ -50,3 +50,25 @@ def test_policy_assistant_refuses_to_guess():
     index = PolicyIndex({"policies.md": (ROOT / "data" / "policies.md").read_text()})
     result = index.answer("What is the cafeteria menu on Friday?")
     assert result["citations"] == []
+
+
+def test_real_database_pipeline_with_fixture_sources(tmp_path=None):
+    import tempfile
+    from fincrime_copilot.database import build_database, screen_database, database_stats
+    sdn = b'20157,"KIM, Jong Un",individual,DPRK3,-0-,-0-,-0-,-0-,-0-,-0-,-0-,-0-\n'
+    alt = b'20157,1,aka,"KIM, Jong-un",-0-\n'
+    un = b'''<CONSOLIDATED_LIST><INDIVIDUALS><INDIVIDUAL>
+      <DATAID>1</DATAID><FIRST_NAME>TEST</FIRST_NAME><SECOND_NAME>PERSON</SECOND_NAME>
+      <REFERENCE_NUMBER>QDi.999</REFERENCE_NUMBER><UN_LIST_TYPE>Al-Qaida</UN_LIST_TYPE>
+      <LISTED_ON>2020-01-01</LISTED_ON>
+      <INDIVIDUAL_ALIAS><ALIAS_NAME>Test Alias</ALIAS_NAME></INDIVIDUAL_ALIAS>
+    </INDIVIDUAL></INDIVIDUALS><ENTITIES></ENTITIES></CONSOLIDATED_LIST>'''
+    payloads = iter([sdn, alt, un])
+    with tempfile.TemporaryDirectory() as tmp:
+        db = f"{tmp}/watchlist.db"
+        summary = build_database(db, fetch=lambda url: next(payloads))
+        assert summary["entities"] == 2 and summary["names"] == 4
+        hits = screen_database(db, "Kim Jong Un")
+        assert hits and hits[0]["band"] == "ESCALATE" and hits[0]["source"] == "OFAC SDN"
+        assert screen_database(db, "Alex Ng") == []
+        assert database_stats(db)["flags_recorded"] >= 1

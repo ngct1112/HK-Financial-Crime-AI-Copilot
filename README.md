@@ -4,7 +4,7 @@
 
 By **Alex Ng** — Data Analytics / AI Transformation, Hong Kong. PMP · CFA Level II Candidate · Databricks Certified Generative AI Engineer · Microsoft Fabric & Azure certified.
 
-> All data in this repository is synthetic. No employer, customer or watchlist data is used. This is a portfolio demonstration of method, not a production screening system.
+> Name screening now runs against **real watchlist data** from free official sources (US OFAC SDN + UN Security Council Consolidated List). Transaction and policy data remain synthetic. No employer or customer data is used. This is a portfolio demonstration of method, not a production screening system — a match is a lead to verify, never proof of identity.
 
 ## Why this project
 
@@ -39,9 +39,34 @@ PYTHONPATH=src python3 -m fincrime_copilot.cli risk --amount 98500 --country MM 
 PYTHONPATH=src python3 -m fincrime_copilot.cli ask "When must a name match be escalated?"
 ```
 
+## Real watchlist database (v2)
+
+Free official sources, no API key:
+
+- **US OFAC SDN list + aliases** — public domain, from the OFAC Sanctions List Service
+- **UN Security Council Consolidated List** — XML from scsanctions.un.org
+
+```bash
+# Download both lists and build the SQLite flagging database
+PYTHONPATH=src python3 -m fincrime_copilot.cli build-db
+PYTHONPATH=src python3 -m fincrime_copilot.cli stats
+# -> 20,643 entities · 43,658 names & aliases (24 Dec 2026 build)
+
+# Flag a name against the real database (ESCALATE / REVIEW matches are logged)
+PYTHONPATH=src python3 -m fincrime_copilot.cli screen-db "Kim Jong Un"
+PYTHONPATH=src python3 -m fincrime_copilot.cli screen-db "Alex Ng"   # -> []
+
+# Or run the free local flagging API
+PYTHONPATH=src python3 -m fincrime_copilot.cli serve --port 8000
+# GET http://127.0.0.1:8000/screen?name=Vladimir%20Putin
+# GET http://127.0.0.1:8000/stats
+```
+
+A scheduled GitHub Action (`.github/workflows/refresh-data.yml`) rebuilds the database daily and refreshes the demo index, because designations change several times a week. The SQLite file itself is generated locally and not committed; the compact JSON index for the web demo is.
+
 ## Interactive demo
 
-Open [`docs/index.html`](docs/index.html) in a browser, or enable GitHub Pages on the `docs/` folder for a free hosted demo. The page re-implements the screening and policy-search logic in vanilla JavaScript — no build step, no tracking, no cost.
+Open [`docs/index.html`](docs/index.html) in a browser, or enable GitHub Pages on the `docs/` folder for a free hosted demo. The page loads the real OFAC + UN name index (`docs/watchlist.json`) and screens in vanilla JavaScript — no build step, no tracking, no cost. Live demo: https://ngct1112.github.io/HK-Financial-Crime-AI-Copilot/
 
 ## Design decisions
 

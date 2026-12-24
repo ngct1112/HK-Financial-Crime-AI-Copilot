@@ -5,6 +5,8 @@ import argparse
 import json
 from pathlib import Path
 
+from .api import DEFAULT_DB, serve
+from .database import build_database, database_stats, export_web_json, screen_database
 from .rag import PolicyIndex
 from .risk import assess_transaction
 from .screening import screen
@@ -29,6 +31,16 @@ def main() -> None:
     p.add_argument("question")
 
     sub.add_parser("demo", help="run all three capabilities on sample data")
+    p = sub.add_parser("build-db", help="download OFAC SDN + UN lists into a real SQLite watchlist database")
+    p.add_argument("--db", default=str(DEFAULT_DB))
+    p = sub.add_parser("screen-db", help="flag a name against the real watchlist database")
+    p.add_argument("name"); p.add_argument("--db", default=str(DEFAULT_DB)); p.add_argument("--threshold", type=float, default=0.78)
+    p = sub.add_parser("stats", help="show watchlist database statistics")
+    p.add_argument("--db", default=str(DEFAULT_DB))
+    p = sub.add_parser("export-web", help="export compact watchlist JSON for the GitHub Pages demo")
+    p.add_argument("--db", default=str(DEFAULT_DB)); p.add_argument("--out", default=str(ROOT / "docs" / "watchlist.json"))
+    p = sub.add_parser("serve", help="run the free local flagging API")
+    p.add_argument("--db", default=str(DEFAULT_DB)); p.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
 
     watchlist = json.loads((ROOT / "data" / "watchlist.json").read_text())
@@ -42,6 +54,16 @@ def main() -> None:
         print(json.dumps(assess_transaction(tx, [2_000, 3_500, 1_800, 4_200, 2_600, 3_100]).to_dict(), indent=2))
     elif args.command == "ask":
         print(json.dumps(PolicyIndex(policies).answer(args.question), indent=2))
+    elif args.command == "build-db":
+        print(json.dumps(build_database(args.db), indent=2))
+    elif args.command == "screen-db":
+        print(json.dumps(screen_database(args.db, args.name, threshold=args.threshold), indent=2))
+    elif args.command == "stats":
+        print(json.dumps(database_stats(args.db), indent=2))
+    elif args.command == "export-web":
+        print(json.dumps(export_web_json(args.db, args.out), indent=2))
+    elif args.command == "serve":
+        serve(args.db, args.port)
     else:
         print("== Name screening: 'Chen Tai Man' (Mandarin romanisation) ==")
         print(json.dumps([m.to_dict() for m in screen("Chen Tai Man", watchlist)], indent=2))
