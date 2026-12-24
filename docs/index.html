@@ -21,6 +21,13 @@
   .match:first-child { border-top:none; }
   .researchBtn { background:#1565c0; padding:5px 12px; margin-left:10px; font-size:.92rem; vertical-align:middle; }
   .report { border:1px solid #1565c066; border-radius:10px; padding:12px 14px; margin:10px 0 4px; }
+  .progressWrap { background:#8883; border-radius:999px; height:12px; overflow:hidden; margin:10px 0 6px; }
+  .progressBar { height:100%; width:0%; border-radius:999px; background:linear-gradient(90deg,#1565c0,#42a5f5);
+                 background-size:200% 100%; animation:shimmer 1.2s linear infinite; transition:width .4s ease; }
+  @keyframes shimmer { from{background-position:200% 0} to{background-position:0 0} }
+  .spinner { display:inline-block; width:14px; height:14px; border:2px solid #1565c055; border-top-color:#1565c0;
+             border-radius:50%; animation:spin .8s linear infinite; vertical-align:-2px; margin-right:8px; }
+  @keyframes spin { to{transform:rotate(360deg)} }
   code { background:#8882; padding:1px 5px; border-radius:5px; }
   footer { opacity:.75; font-size:.92rem; }
 </style>
@@ -86,8 +93,23 @@ document.getElementById("screenBtn").onclick = () => {
 async function research(btn) {
   const out = document.getElementById(btn.dataset.target);
   const entity = btn.dataset.entity;
-  btn.disabled = true; btn.textContent = "Researching…";
-  out.innerHTML = `<div class="report"><p>📰 Researching <strong>${esc(entity)}</strong> — retrieving sources and drafting a cited due-diligence report…</p></div>`;
+  btn.disabled = true; btn.textContent = "⏳ Researching…";
+  out.innerHTML = `<div class="report" role="status" aria-live="polite">
+    <p><span class="spinner"></span>Researching <strong>${esc(entity)}</strong> — <span class="stage">starting…</span></p>
+    <div class="progressWrap"><div class="progressBar"></div></div>
+    <p><small><span class="pct">0%</span> · <span class="elapsed">0s</span> elapsed · usually takes 10–30 seconds, please keep this page open</small></p></div>`;
+  const bar = out.querySelector(".progressBar"), stage = out.querySelector(".stage"),
+        pct = out.querySelector(".pct"), elapsed = out.querySelector(".elapsed");
+  const stages = [[0,"connecting to research service…"],[15,"retrieving news & sources…"],
+                  [45,"AI reading sources and checking identity…"],[75,"drafting cited due-diligence report…"],
+                  [90,"almost done — finalising…"]];
+  const t0 = Date.now(); let progress = 0;
+  const timer = setInterval(() => {
+    progress = Math.min(92, progress + Math.max(0.6, (92 - progress) * 0.045));
+    bar.style.width = progress + "%"; pct.textContent = Math.round(progress) + "%";
+    elapsed.textContent = Math.round((Date.now() - t0) / 1000) + "s";
+    stage.textContent = [...stages].reverse().find(([at]) => progress >= at)[1];
+  }, 400);
   try {
     const r = await fetch(RESEARCH_API + "?entity=" + encodeURIComponent(entity));
     const d = await r.json();
@@ -108,6 +130,7 @@ async function research(btn) {
   } catch (e) {
     out.innerHTML = `<div class="report"><p>Research failed: ${esc(e.message)}. Please try again.</p></div>`;
   } finally {
+    clearInterval(timer);
     btn.disabled = false; btn.textContent = "🔎 Research / details";
   }
 }
