@@ -1,0 +1,5 @@
+name = "hk-fincrime-copilot-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-24"
+# Set the key as a secret, never in code:
+#   wrangler secret put DEEPSEEK_API_KEY

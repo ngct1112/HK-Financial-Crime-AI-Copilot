@@ -68,6 +68,25 @@ PYTHONPATH=src python3 -m fincrime_copilot.cli serve --port 8000
 
 A scheduled GitHub Action (`.github/workflows/refresh-data.yml`) rebuilds the database daily and refreshes the demo index, because designations change several times a week. The SQLite file itself is generated locally and not committed; the compact JSON index for the web demo is.
 
+## Adverse-media & entity research (v4, DeepSeek)
+
+Free GDELT news retrieval (no key) + DeepSeek LLM structured due-diligence report:
+overall risk, identity-confidence grade, cited findings with allegation status,
+recommended actions and limitations. The LLM only summarises retrieved articles
+and must cite them; it never decides identity.
+
+```bash
+export DEEPSEEK_API_KEY=...   # environment only — never commit this
+PYTHONPATH=src python3 -m fincrime_copilot.cli research "Wirecard"
+# or via the local API: GET /research?entity=Wirecard
+```
+
+For the public demo, deploy the free Cloudflare Worker in `worker/` — it holds
+the key as a Worker secret (`wrangler secret put DEEPSEEK_API_KEY`), so the key
+never reaches GitHub or the browser. Then set `RESEARCH_API` in `docs/index.html`
+to the Worker URL. **Never paste an API key into the repo, the page, or chat;
+rotate any key that has been shared in plain text.**
+
 ## Interactive demo
 
 Open [`docs/index.html`](docs/index.html) in a browser, or enable GitHub Pages on the `docs/` folder for a free hosted demo. The page loads the real five-list name index (`docs/watchlist.json`) and screens in vanilla JavaScript — no build step, no tracking, no cost. Live demo: https://ngct1112.github.io/HK-Financial-Crime-AI-Copilot/

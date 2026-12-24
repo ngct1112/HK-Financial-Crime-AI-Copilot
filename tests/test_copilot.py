@@ -93,3 +93,33 @@ def test_real_database_pipeline_with_fixture_sources(tmp_path=None):
         assert hits and hits[0]["band"] == "ESCALATE" and hits[0]["source"] == "OFAC SDN"
         assert screen_database(db, "Alex Ng") == []
         assert database_stats(db)["flags_recorded"] >= 1
+
+
+def test_adverse_media_report_with_mocks():
+    import io, json
+    from fincrime_copilot.adverse_media import build_report, fetch_news
+
+    gdelt = json.dumps({"articles": [
+        {"title": "Example Corp CEO arrested in fraud investigation", "url": "https://example.com/1",
+         "domain": "example.com", "language": "English", "seendate": "20261220T000000Z"},
+        {"title": "Example Corp opens new office", "url": "https://example.com/2",
+         "domain": "example.com", "language": "English", "seendate": "20261219T000000Z"},
+    ]}).encode()
+    articles = fetch_news("Example Corp", opener=lambda req: io.BytesIO(gdelt))
+    assert len(articles) == 2 and articles[0]["risk_score"] > articles[1]["risk_score"]
+
+    llm = json.dumps({"choices": [{"message": {"content": json.dumps({
+        "overall_risk": "HIGH", "identity_confidence": "MEDIUM",
+        "summary": "CEO arrested in fraud investigation [1].",
+        "findings": [{"category": "fraud", "description": "Arrest reported", "status": "allegation",
+                      "date": "2026-12-20", "citations": [1]}],
+        "recommended_actions": ["Verify identity"], "limitations": "Headlines only."})}}]}).encode()
+    captured = {}
+    def fake_open(req):
+        captured["auth"] = req.headers.get("Authorization")
+        captured["body"] = json.loads(req.data)
+        return io.BytesIO(llm)
+    report = build_report("Example Corp", articles, api_key="test-key", opener=fake_open)
+    assert report["overall_risk"] == "HIGH" and report["articles_reviewed"] == 2
+    assert captured["auth"] == "Bearer test-key"
+    assert "ONLY the provided articles" in captured["body"]["messages"][0]["content"]

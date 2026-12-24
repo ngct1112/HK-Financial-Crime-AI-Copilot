@@ -49,12 +49,22 @@
     <div id="askOut" aria-live="polite"></div>
   </section>
 
-  <footer>Portfolio demonstration of method — not a production screening system. Source, tests and design notes are in the GitHub repository.</footer>
+  
+<section>
+  <h2>📰 Adverse-media &amp; entity research</h2>
+  <p>Free GDELT news retrieval + DeepSeek LLM due-diligence report with citations.
+     Allegations are labelled as allegations; identity confidence is graded.
+     Runs via a key-holding proxy — the API key never reaches this page.</p>
+  <label>Entity <input id="entity" value="Wirecard"></label>
+  <button id="researchBtn">Research</button>
+  <div id="researchOut"><p><small>Set <code>RESEARCH_API</code> in this page to your deployed proxy URL to enable.</small></p></div>
+</section>
+<footer>Portfolio demonstration of method — not a production screening system. Source, tests and design notes are in the GitHub repository.</footer>
 </main>
 <script>
 let WATCHLIST = [["KIM, Jong Un","OFAC SDN","DPRK3","KIM, Jong Un"]];
 let DATA_NOTE = "Loading real watchlist database…";
-fetch("watchlist.json").then(r=>r.json()).then(d=>{
+fetch("watchlist.json?v=" + new Date().toISOString().slice(0,10)).then(r=>r.json()).then(d=>{
   WATCHLIST = d.names;
   DATA_NOTE = `Real database: ${d.names.length.toLocaleString()} names & aliases · ${d.sources} · built ${d.built_at.slice(0,10)}`;
   document.getElementById("screenBtn").click();
@@ -111,6 +121,26 @@ document.getElementById("askBtn").onclick = () => {
 document.getElementById("screenBtn").click();
 document.getElementById("riskBtn").click();
 document.getElementById("askBtn").click();
+
+// Adverse-media research via proxy (key stays server-side). Deploy worker/ and paste its URL here.
+const RESEARCH_API = ""; // e.g. "https://hk-fincrime-copilot-proxy.<you>.workers.dev/research"
+document.getElementById("researchBtn").onclick = async () => {
+  const out = document.getElementById("researchOut");
+  const entity = document.getElementById("entity").value.trim();
+  if (!RESEARCH_API) { out.innerHTML = "<p>Proxy not configured yet — deploy <code>worker/</code> (free Cloudflare Worker) and set RESEARCH_API.</p>"; return; }
+  out.innerHTML = "<p>Researching…</p>";
+  try {
+    const r = await fetch(RESEARCH_API + "?entity=" + encodeURIComponent(entity));
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.status);
+    const findings = (d.findings || []).map(f =>
+      `<li><strong>${f.category}</strong> (${f.status || "allegation"}): ${f.description} ${(f.citations || []).map(c => "[" + c + "]").join(" ")}</li>`).join("");
+    out.innerHTML = `<p><span class="band ${d.overall_risk === "HIGH" ? "ESCALATE" : d.overall_risk === "MEDIUM" ? "REVIEW" : "CLEAR"}">${d.overall_risk}</span>
+      <strong>${d.entity}</strong> — identity confidence ${d.identity_confidence}, ${d.articles_reviewed} articles reviewed</p>
+      <p>${d.summary || ""}</p><ul>${findings}</ul>
+      <p><small>${d.guardrail || ""} ${d.limitations || ""}</small></p>`;
+  } catch (e) { out.innerHTML = "<p>Research failed: " + e.message + "</p>"; }
+};
 </script>
 </body>
 </html>
