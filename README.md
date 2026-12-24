@@ -4,7 +4,7 @@
 
 By **Alex Ng** — Data Analytics / AI Transformation, Hong Kong. PMP · CFA Level II Candidate · Databricks Certified Generative AI Engineer · Microsoft Fabric & Azure certified.
 
-> Name screening now runs against **real watchlist data** from five free official sources (US OFAC SDN + Consolidated, UN Security Council, EU FSF, UK Sanctions List). Transaction and policy data remain synthetic. No employer or customer data is used. This is a portfolio demonstration of method, not a production screening system — a match is a lead to verify, never proof of identity.
+> Name screening now runs against **real watchlist data** from eight free official sources (US OFAC SDN + Consolidated, UN Security Council, EU FSF, UK, Canada SEMA, Australia DFAT, Switzerland SECO). Transaction and policy data remain synthetic. No employer or customer data is used. This is a portfolio demonstration of method, not a production screening system — a match is a lead to verify, never proof of identity.
 
 ## Why this project
 
@@ -113,9 +113,36 @@ wrangler secret put GUARDIAN_API_KEY   # Cloudflare Worker (public demo)
 export GUARDIAN_API_KEY=...            # local CLI use
 ```
 
+## v7 — free for everyone, built to be used
+
+Everything remains **$0 to run**: GitHub Pages hosting, free official data,
+free Cloudflare Worker tier, browser-side screening.
+
+- **Three more official lists** in the daily pipeline (per-source failure
+  tolerance): **Canada** Consolidated Autonomous Sanctions (bilingual XML,
+  Open Government Licence - Canada), **Australia DFAT** Consolidated List
+  (XLSX parsed with stdlib zip/XML only), **Switzerland SECO** consolidated
+  XML (incl. Latin spelling variants, e.g. Lukashenko/Lukashenka).
+- **Batch screening**: paste names or upload a CSV
+  (`name[, YYYY-MM-DD, nationality]`), results table + downloadable results
+  CSV — all client-side, nothing uploaded.
+- **Saved monitoring**: ⭐ monitor a name; it is re-screened against the
+  current database on every visit and flagged if its band changes. Stored
+  only in your browser (localStorage).
+- **Shareable links**: `?name=...&dob=...&nat=...` auto-screens on open;
+  one-click Copy share link.
+- **Chinese support**: expanded Cantonese/Mandarin surname romanisation map
+  plus Chinese-character surnames （陳 = Chan/Chen, 黃 = Wong/Huang, 李 = Lee/Li…)
+  mapped for screening, with the mapping shown as a note.
+- **Trust header**: live name/list counts, last refresh date, and
+  "Free · No sign-up · Screening runs in your browser" badges.
+- **Cost protection**: the Worker caches research reports for 24h per entity
+  (repeat clicks cost nothing) and rate-limits uncached research to
+  30/day per IP with a clear 429 message — screening itself is unlimited.
+
 ## Interactive demo
 
-Open [`docs/index.html`](docs/index.html) in a browser, or enable GitHub Pages on the `docs/` folder for a free hosted demo. The page loads the real five-list name index (`docs/watchlist.json`) and screens in vanilla JavaScript — no build step, no tracking, no cost. Live demo: https://ngct1112.github.io/HK-Financial-Crime-AI-Copilot/
+Open [`docs/index.html`](docs/index.html) in a browser, or enable GitHub Pages on the `docs/` folder for a free hosted demo. The page loads the real eight-list name index (`docs/watchlist.json`) and screens in vanilla JavaScript — no build step, no tracking, no cost. Live demo: https://ngct1112.github.io/HK-Financial-Crime-AI-Copilot/
 
 ## Design decisions
 

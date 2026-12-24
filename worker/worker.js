@@ -1,4 +1,7 @@
-// Free Cloudflare Worker proxy: holds API keys server-side (v6).
+// Free Cloudflare Worker proxy: holds API keys server-side (v7).
+// v7 cost protection (all free Cloudflare Cache API, no KV/billing):
+//  - research reports cached 24h per entity, so repeat clicks cost $0
+//  - simple per-IP daily counter (30 uncached researches/day) -> 429
 // Deploy: wrangler deploy ; wrangler secret put DEEPSEEK_API_KEY
 // Optional solid-news upgrade: wrangler secret put GUARDIAN_API_KEY
 // (free developer key from https://open-platform.theguardian.com/access/)
@@ -103,6 +106,30 @@ export default {
     const entity = (url.searchParams.get("entity") || "").trim().slice(0, 120);
     if (!entity) return new Response(JSON.stringify({ error: "entity required" }), { status: 400, headers: cors });
 
+    // Cache: same entity within 24h returns instantly and costs nothing.
+    const cache = caches.default;
+    const cacheKey = new Request("https://cache.local/research/" +
+      encodeURIComponent(entity.toLowerCase().replace(/\s+/g, " ")));
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const body = await cached.text();
+      return new Response(body, { headers: { ...cors, "X-Cache": "HIT" } });
+    }
+    // Per-IP daily rate limit on uncached research (protects the API balance).
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const day = new Date().toISOString().slice(0, 10);
+    const rlKey = new Request(`https://cache.local/rl/${day}/${encodeURIComponent(ip)}`);
+    const rlHit = await cache.match(rlKey);
+    const used = rlHit ? parseInt(await rlHit.text(), 10) || 0 : 0;
+    if (used >= 30) {
+      return new Response(JSON.stringify({
+        error: "Daily free research limit reached for your connection (30/day). " +
+               "Name screening is unlimited — please try research again tomorrow." }),
+        { status: 429, headers: cors });
+    }
+    await cache.put(rlKey, new Response(String(used + 1),
+      { headers: { "Cache-Control": "public, max-age=86400" } }));
+
     // 1) Solid sources first: Guardian (if key set) + HKMA regulator releases.
     //    Bing/GDELT/HN/Wikipedia only fill gaps (<5 sources).
     let sources = [...await guardian(entity, env), ...await hkma(entity)];
@@ -151,6 +178,9 @@ export default {
     report.articles_reviewed = sources.length;
     report.sources = sources;
     report.guardrail = "Decision support only — allegations are not proof; verify identity and facts before acting.";
-    return new Response(JSON.stringify(report), { headers: cors });
+    const body = JSON.stringify(report);
+    await cache.put(cacheKey, new Response(body,
+      { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=86400" } }));
+    return new Response(body, { headers: { ...cors, "X-Cache": "MISS" } });
   },
 };

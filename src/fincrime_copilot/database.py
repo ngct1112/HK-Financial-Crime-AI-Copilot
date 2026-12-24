@@ -5,6 +5,9 @@ Sources (no API key, no cost):
 - UN Security Council Consolidated List XML
 - EU Consolidated Financial Sanctions List (FSF), reuse with attribution
 - UK Sanctions List (FCDO), Open Government Licence v3.0
+- Canada Consolidated Autonomous Sanctions List, Open Government Licence - Canada
+- Australia DFAT Consolidated List (XLSX), CC BY
+- Switzerland SECO consolidated list XML
 
 The pipeline downloads both, normalises them into SQLite, and the flagging
 engine screens names against every primary name and alias with explainable
@@ -15,7 +18,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import sqlite3
+import zipfile
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -29,7 +34,13 @@ UN_LIST = "https://scsanctions.un.org/resources/xml/en/consolidated.xml"
 OFAC_CONSOLIDATED = "https://sanctionslistservice.ofac.treas.gov/api/publicationpreview/exports/consolidated.xml"
 EU_LIST = "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw"
 UK_LIST = "https://sanctionslist.fcdo.gov.uk/docs/UK-Sanctions-List.xml"
-USER_AGENT = "HK-Financial-Crime-AI-Copilot/2.0 (portfolio project; contact via GitHub)"
+CANADA_LIST = ("https://www.international.gc.ca/world-monde/assets/office_docs/"
+               "international_relations-relations_internationales/sanctions/sema-lmes.xml")
+AUSTRALIA_LIST = "https://www.dfat.gov.au/sites/default/files/Australian_Sanctions_Consolidated_List.xlsx"
+SWITZERLAND_LIST = ("https://www.sesam.search.admin.ch/sesam-search-web/pages/"
+                    "downloadXmlGesamtliste.xhtml?lang=en&action=downloadXmlGesamtlisteAction")
+USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36 "  # some gov servers reject non-browser UAs
+              "HK-Financial-Crime-AI-Copilot/7.0")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entities (
@@ -248,6 +259,186 @@ def parse_uk(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
     return entities, names
 
 
+def _field(node, *prefixes):
+    """First direct-child text whose tag starts with any prefix (bilingual tags)."""
+    for c in node:
+        tag = _local(c.tag)
+        if any(tag.startswith(p) for p in prefixes):
+            return _clean(c.text)
+    return ""
+
+
+def parse_canada(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
+    """Canada Consolidated Autonomous Sanctions List (bilingual XML, OGL-Canada)."""
+    root = ET.fromstring(xml_bytes)
+    entities, names = [], []
+    for i, node in enumerate(root.iter()):
+        last = _field(node, "LastName")
+        entity_name = _field(node, "EntityOrShip", "Entity")
+        if not last and not entity_name:
+            continue
+        given = _field(node, "GivenName", "FirstName")
+        name = f"{last}, {given}".strip(", ") if last else entity_name
+        regime = _field(node, "Country", "Regulation", "SanctionsRegime")
+        schedule = _field(node, "Schedule")
+        item = _field(node, "Item")
+        dob = _field(node, "DateOfBirth", "DOB")
+        # Excel-serial DOBs appear in the file; convert plausible serials.
+        if dob.isdigit() and 10000 < int(dob) < 60000:
+            from datetime import date, timedelta
+            dob = (date(1899, 12, 30) + timedelta(days=int(dob))).isoformat()
+        remarks = "; ".join(x for x in [
+            f"DOB {dob}" if dob else "",
+            f"schedule {schedule}" if schedule else "",
+            f"item {item}" if item else "",
+            f"IMO {_field(node, 'IMO')}" if _field(node, "IMO") else ""] if x)
+        ent_id = f"ca:{i}:{name.lower()[:60]}"
+        entities.append({"id": ent_id, "source": "Canada (SEMA)", "name": name,
+                         "entity_type": "individual" if last else "entity/ship",
+                         "program": regime, "remarks": remarks,
+                         "listed_on": _field(node, "DateOfListing")})
+        names.append({"entity_id": ent_id, "name": name, "is_alias": 0})
+        alias_blob = _field(node, "Aliases", "Alias", "AlsoKnownAs")
+        for alias in re.split(r"[;\n]", alias_blob):
+            alias = re.sub(r"^[A-Za-z ]+:\s*", "", alias.strip()).strip(" ,")
+            # Keep Latin-script aliases (screening is romanised); skip long blobs.
+            if alias and len(alias) <= 80 and re.search(r"[A-Za-z]{2}", alias):
+                names.append({"entity_id": ent_id, "name": alias, "is_alias": 1})
+    return entities, names
+
+
+def _xlsx_rows(data: bytes) -> list[dict]:
+    """Minimal XLSX reader (stdlib zip/XML): first sheet, header-keyed rows."""
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    shared = []
+    if "xl/sharedStrings.xml" in zf.namelist():
+        for si in ET.fromstring(zf.read("xl/sharedStrings.xml")):
+            shared.append("".join(t.text or "" for t in si.iter() if _local(t.tag) == "t"))
+    sheet = next(n for n in zf.namelist() if n.startswith("xl/worksheets/") and n.endswith(".xml"))
+    rows = []
+    for row in ET.fromstring(zf.read(sheet)).iter():
+        if _local(row.tag) != "row":
+            continue
+        cells = {}
+        for c in row:
+            col = re.match(r"[A-Z]+", c.get("r", "")).group()
+            v = next((x for x in c if _local(x.tag) == "v"), None)
+            inline = next((x for x in c if _local(x.tag) == "is"), None)
+            if c.get("t") == "s" and v is not None:
+                cells[col] = shared[int(v.text)]
+            elif inline is not None:
+                cells[col] = "".join(t.text or "" for t in inline.iter() if _local(t.tag) == "t")
+            else:
+                cells[col] = v.text if v is not None else ""
+        rows.append(cells)
+    if not rows:
+        return []
+    headers = rows[0]
+    return [{headers.get(col, col): _clean(val) for col, val in r.items()} for r in rows[1:]]
+
+
+def parse_australia(xlsx_bytes: bytes) -> tuple[list[dict], list[dict]]:
+    """Australia DFAT Consolidated List XLSX (CC BY, Australian Government)."""
+    entities, names = [], []
+    current_id = None
+    for row in _xlsx_rows(xlsx_bytes):
+        name = row.get("Name of Individual or Entity", "")
+        if not name:
+            continue
+        name_type = row.get("Name Type", "")
+        if name_type == "Primary Name" or current_id is None:
+            ref = row.get("Reference", "") or str(len(entities))
+            current_id = f"au:{ref}:{len(entities)}"
+            dob = row.get("Date of Birth", "")
+            remarks = "; ".join(x for x in [
+                f"DOB {dob}" if dob else "",
+                f"nationality {row['Citizenship']}" if row.get("Citizenship") else "",
+                row.get("Additional Information", "")[:160]] if x)
+            entities.append({"id": current_id, "source": "Australia (DFAT)", "name": name,
+                             "entity_type": row.get("Type", ""),
+                             "program": row.get("Committees", "") or row.get("Instrument of Designation", ""),
+                             "remarks": remarks,
+                             "listed_on": row.get("Listing Information", "")[:60]})
+            names.append({"entity_id": current_id, "name": name, "is_alias": 0})
+        elif name_type == "Alias" and re.search(r"[A-Za-z]{2}", name):
+            names.append({"entity_id": current_id, "name": name, "is_alias": 1})
+        # Original Script rows are skipped: screening is romanised.
+    return entities, names
+
+
+def parse_switzerland(xml_bytes: bytes) -> tuple[list[dict], list[dict]]:
+    """Switzerland SECO consolidated list XML (sesam.search.admin.ch)."""
+    programs = {}   # sanctions-set ssid -> English program key
+    entities, names = [], []
+    for _event, el in ET.iterparse(io.BytesIO(xml_bytes), events=("end",)):
+        tag = _local(el.tag)
+        if tag == "sanctions-program":
+            key = next((_clean(c.text) for c in el
+                        if _local(c.tag) == "program-key" and c.get("lang") == "eng"), "")
+            for c in el:
+                if _local(c.tag) == "sanctions-set" and c.get("lang") == "eng":
+                    programs[c.get("ssid")] = key
+            el.clear()
+        elif tag == "target":
+            set_id = _child_text(el, "sanctions-set-id")
+            for kind in ("individual", "entity", "object"):
+                for holder in _children(el, kind):
+                    for identity in _children(holder, "identity"):
+                        parsed = []
+                        for name_node in _children(identity, "name"):
+                            parts = []
+                            for part in sorted(_children(name_node, "name-part"),
+                                               key=lambda p: int(p.get("order", "99"))):
+                                value = _child_text(part, "value")
+                                variants = [_clean(v.text) for v in _children(part, "spelling-variant")
+                                            if v.get("script") == "LATN"]
+                                parts.append((value, variants))
+                            primary = " ".join(p[0] for p in parts if p[0])
+                            if primary:
+                                parsed.append((primary, name_node.get("name-type", ""), parts))
+                        if not parsed:
+                            continue
+                        primary = next((p for p, t, _ in parsed if t == "primary-name"), parsed[0][0])
+                        dob_node = next((c for c in identity if _local(c.tag) == "day-month-year"), None)
+                        dob = ""
+                        if dob_node is not None and dob_node.get("year"):
+                            dob = (f"{dob_node.get('year')}-{int(dob_node.get('month', '1')):02d}"
+                                   f"-{int(dob_node.get('day', '1')):02d}")
+                        nat = ""
+                        for n_node in _children(identity, "nationality"):
+                            nat = _child_text(n_node, "country") or nat
+                        justification = _child_text(holder, "justification")
+                        remarks = "; ".join(x for x in [
+                            f"DOB {dob}" if dob else "",
+                            f"nationality {nat}" if nat else "",
+                            justification[:140]] if x)
+                        ent_id = f"ch:{el.get('ssid')}:{identity.get('ssid')}"
+                        listed = ""
+                        for mod in _children(el, "modification"):
+                            if mod.get("modification-type") == "listed":
+                                listed = mod.get("effective-date", "") or listed
+                        entities.append({"id": ent_id, "source": "Switzerland (SECO)",
+                                         "name": primary, "entity_type": kind,
+                                         "program": programs.get(set_id, ""),
+                                         "remarks": remarks, "listed_on": listed})
+                        seen = set()
+                        for full, _t, parts in parsed:
+                            variants = [full]
+                            # Latin spelling-variant full names (e.g. Lukashenko for Lukashenka)
+                            for idx, (value, vars_) in enumerate(parts):
+                                for var in vars_:
+                                    alt = [p[0] for p in parts]
+                                    alt[idx] = var
+                                    variants.append(" ".join(a for a in alt if a))
+                            for variant in variants:
+                                if variant.lower() not in seen:
+                                    seen.add(variant.lower())
+                                    names.append({"entity_id": ent_id, "name": variant,
+                                                  "is_alias": 0 if variant == primary else 1})
+            el.clear()
+    return entities, names
+
+
 def build_database(db_path: str | Path, fetch=_fetch) -> dict:
     """Download OFAC + UN lists and rebuild the SQLite watchlist database."""
     sources = [
@@ -256,6 +447,9 @@ def build_database(db_path: str | Path, fetch=_fetch) -> dict:
         ("UN Security Council", lambda: parse_un(fetch(UN_LIST))),
         ("EU Consolidated (FSF)", lambda: parse_eu(fetch(EU_LIST))),
         ("UK Sanctions List", lambda: parse_uk(fetch(UK_LIST))),
+        ("Canada (SEMA)", lambda: parse_canada(fetch(CANADA_LIST))),
+        ("Australia (DFAT)", lambda: parse_australia(fetch(AUSTRALIA_LIST))),
+        ("Switzerland (SECO)", lambda: parse_switzerland(fetch(SWITZERLAND_LIST))),
     ]
     entities, names, source_counts, failures = [], [], {}, {}
     for label, loader in sources:
@@ -270,6 +464,9 @@ def build_database(db_path: str | Path, fetch=_fetch) -> dict:
     if not entities:
         raise RuntimeError(f"all watchlist sources failed: {failures}")
     names = [n for n in names if n["name"]]
+    _seen = set()
+    names = [n for n in names if (k := (n["entity_id"], n["name"].lower())) not in _seen
+             and not _seen.add(k)]
     known = {e["id"] for e in entities}
     names = [n for n in names if n["entity_id"] in known]
 
@@ -287,7 +484,7 @@ def build_database(db_path: str | Path, fetch=_fetch) -> dict:
         built_at = datetime.now(timezone.utc).isoformat()
         conn.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)",
                          [("built_at", built_at),
-                          ("sources", "OFAC SDN + OFAC Consolidated + UN Security Council + EU FSF + UK Sanctions List"),
+                          ("sources", "OFAC SDN + OFAC Consolidated + UN Security Council + EU FSF + UK Sanctions List + Canada SEMA + Australia DFAT + Switzerland SECO"),
                           ("source_failures", json.dumps(failures))])
         conn.commit()
     finally:
@@ -359,9 +556,9 @@ def export_web_json(db_path: str | Path, out_path: str | Path) -> dict:
             "SELECT n.name, e.source, e.program, e.name, e.entity_type, e.listed_on, e.remarks"
             " FROM names n JOIN entities e ON e.id=n.entity_id"
         ).fetchall()
-        # [name, list, program, entity, entity_type, listed_on, remarks<=240 chars]
+        # [name, list, program, entity, entity_type, listed_on, remarks<=200 chars]
         rows = [[r[0], r[1], r[2], r[3], r[4] or "", r[5] or "",
-                 " ".join((r[6] or "").split())[:240]] for r in raw]
+                 " ".join((r[6] or "").split())[:200]] for r in raw]
         meta = dict(conn.execute("SELECT key, value FROM meta"))
     finally:
         conn.close()

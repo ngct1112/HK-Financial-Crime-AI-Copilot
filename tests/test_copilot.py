@@ -76,6 +76,46 @@ def test_real_database_pipeline_with_fixture_sources(tmp_path=None):
       <sdnEntry><uid>999</uid><firstName>Cons</firstName><lastName>PERSON</lastName>
       <sdnType>Individual</sdnType><programList><program>NS-TEST</program></programList>
       </sdnEntry></sdnList>"""
+    ca = b"""<root><Record><Country-Pays>Russia</Country-Pays>
+      <LastName-NomDeFamille>CA TEST</LastName-NomDeFamille>
+      <GivenName-Prenom>Person</GivenName-Prenom>
+      <Aliases-Alias>CA Alias Person</Aliases-Alias>
+      <DateOfBirth-DateDeNaissance>1970-01-01</DateOfBirth-DateDeNaissance>
+      <DateOfListing-DateDinscription>2022-02-24</DateOfListing-DateDinscription>
+    </Record></root>"""
+    import io as _io, zipfile as _zf
+    def xlsx(rows):
+        shared, index = [], {}
+        def sid(v):
+            if v not in index: index[v] = len(shared); shared.append(v)
+            return index[v]
+        sheet_rows = ""
+        for r, row in enumerate(rows, 1):
+            cells = "".join(f'<c r="{chr(64+i)}{r}" t="s"><v>{sid(v)}</v></c>'
+                            for i, v in enumerate(row, 1))
+            sheet_rows += f'<row r="{r}">{cells}</row>'
+        buf = _io.BytesIO()
+        with _zf.ZipFile(buf, "w") as z:
+            z.writestr("xl/sharedStrings.xml", "<sst>" + "".join(
+                f"<si><t>{v}</t></si>" for v in shared) + "</sst>")
+            z.writestr("xl/worksheets/sheet1.xml",
+                       f"<worksheet><sheetData>{sheet_rows}</sheetData></worksheet>")
+        return buf.getvalue()
+    au = xlsx([["Reference","Name of Individual or Entity","Type","Name Type","Date of Birth","Citizenship","Committees"],
+               ["1","AU TEST PERSON","Individual","Primary Name","1971","Australia","Test"],
+               ["1a","AU Alias Person","Individual","Alias","","",""]])
+    ch = b"""<swiss-sanctions-list>
+      <sanctions-program><program-key lang="eng">Testland</program-key>
+      <sanctions-set ssid="9" lang="eng">annex</sanctions-set></sanctions-program>
+      <target ssid="1"><sanctions-set-id>9</sanctions-set-id><individual>
+      <identity ssid="2" main="true">
+      <name name-type="primary-name"><name-part order="1"><value>CHTEST</value>
+      <spelling-variant script="LATN">CH-TEST</spelling-variant></name-part>
+      <name-part order="2"><value>Person</value></name-part></name>
+      <nationality><country>Switzerland</country></nationality>
+      <day-month-year day="2" month="3" year="1972"/></identity></individual>
+      <modification modification-type="listed" effective-date="2022-01-01"/></target>
+      </swiss-sanctions-list>"""
     def fake_fetch(url):
         if url.endswith("sdn.csv"): return sdn
         if url.endswith("alt.csv"): return alt
@@ -83,11 +123,14 @@ def test_real_database_pipeline_with_fixture_sources(tmp_path=None):
         if "scsanctions" in url: return un
         if "webgate" in url: return eu
         if "fcdo" in url: return uk
+        if "international.gc.ca" in url: return ca
+        if "dfat.gov.au" in url: return au
+        if "sesam.search.admin.ch" in url: return ch
         raise AssertionError(url)
     with tempfile.TemporaryDirectory() as tmp:
         db = f"{tmp}/watchlist.db"
         summary = build_database(db, fetch=fake_fetch)
-        assert summary["entities"] == 5 and summary["names"] == 7, summary
+        assert summary["entities"] == 8 and summary["names"] == 13, summary
         assert summary["failures"] == {}
         hits = screen_database(db, "Kim Jong Un")
         assert hits and hits[0]["band"] == "ESCALATE" and hits[0]["source"] == "OFAC SDN"
@@ -95,7 +138,7 @@ def test_real_database_pipeline_with_fixture_sources(tmp_path=None):
         assert database_stats(db)["flags_recorded"] >= 1
         from fincrime_copilot.database import export_web_json
         out = f"{tmp}/watchlist.json"
-        assert export_web_json(db, out)["names"] == 7
+        assert export_web_json(db, out)["names"] == 13
         rows = json.loads(Path(out).read_text())["names"]
         assert all(len(r) == 7 for r in rows)  # name,list,program,entity,type,listed,remarks
         kim = next(r for r in rows if r[3] == "KIM, Jong Un")

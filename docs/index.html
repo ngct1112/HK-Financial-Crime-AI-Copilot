@@ -36,24 +36,57 @@
   @keyframes spin { to{transform:rotate(360deg)} }
   code { background:#8882; padding:1px 5px; border-radius:5px; }
   footer { opacity:.75; font-size:.92rem; }
+  .trust { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 4px; }
+  .trust .badge { font-size:.88rem; padding:4px 12px; }
+  textarea { font:inherit; width:100%; box-sizing:border-box; border-radius:9px; border:1px solid #8888; padding:9px 12px; }
+  table { border-collapse:collapse; width:100%; margin-top:10px; font-size:.94rem; }
+  th, td { border-bottom:1px solid #8883; padding:6px 8px; text-align:left; vertical-align:top; }
+  .ghostBtn { background:#37474f; padding:6px 12px; margin:6px 8px 0 0; font-size:.92rem; }
+  .changed { color:#b3261e; font-weight:700; }
 </style>
 </head>
 <body>
 <main>
   <h1>HK Financial Crime AI Copilot</h1>
-  <p class="sub">Explainable name screening against real sanctions data — US OFAC, UN, EU &amp; UK lists, refreshed daily from free official sources — by <strong>Alex Ng</strong>, Hong Kong. Click <strong>Research / details</strong> on any potential match for an AI due-diligence report with citations.</p>
+  <p class="sub">Explainable name screening against real sanctions data — US, UN, EU, UK, Canada, Australia &amp; Switzerland lists, refreshed daily from free official sources — by <strong>Alex Ng</strong>, Hong Kong. Click <strong>Research / details</strong> on any potential match for an AI due-diligence report with citations.</p>
+  <div class="trust" id="trustBar">
+    <span class="badge">✅ Free forever</span><span class="badge">🚫 No sign-up</span>
+    <span class="badge">🔒 Screening runs in your browser — names never leave this page</span>
+    <span class="badge" id="trustCounts">Loading database…</span>
+  </div>
 
   <section>
     <h2>🔎 Name screening</h2>
-    <p>Screen against the real watchlist database — US OFAC, UN, EU and UK sanctions lists (95,000+ names &amp; aliases, with DOB/nationality/listing details where published). Try <code>Kim Jong Un</code> or <code>Vladimir Putin</code> — or your own name.</p>
+    <p>Screen against the real watchlist database — 8 official sanctions lists (US OFAC SDN + Consolidated, UN, EU, UK, Canada, Australia, Switzerland) with DOB/nationality/listing details where published. Try <code>Kim Jong Un</code>, <code>Vladimir Putin</code>, <code>Chen Tai Man</code> or a Chinese surname like <code>陳大文</code> — or your own name.</p>
     <div class="fields">
       <div><label for="name">Customer name</label><input id="name" value="Kim Jong Un"></div>
       <div><label for="dob">Date of birth (optional)</label><input id="dob" type="date"></div>
       <div><label for="nat">Nationality (optional)</label><input id="nat" placeholder="e.g. Russia" style="width:150px"></div>
       <button id="screenBtn">Screen</button>
+      <button id="shareBtn" class="ghostBtn" type="button">🔗 Copy share link</button>
+      <button id="monitorBtn" class="ghostBtn" type="button">⭐ Monitor this name</button>
     </div>
-    <p><small>Optional DOB/nationality refine the score with a stated reason — a mismatch lowers it but never auto-clears a match.</small></p>
+    <p><small id="shareNote"></small></p>
+    <p><small>Optional DOB/nationality refine the score with a stated reason — a mismatch lowers it but never auto-clears a match. Chinese input: common surnames are mapped to Cantonese romanisation （陳→Chan, 黃→Wong, 李→Lee); given-name characters are not transliterated, so add romanised given names for best results (e.g. 陳 Tai Man).</small></p>
     <div id="screenOut" aria-live="polite"></div>
+  </section>
+
+  <section>
+    <h2>📋 Batch screening</h2>
+    <p>Paste one name per line (optionally <code>name, YYYY-MM-DD, nationality</code>) or upload a CSV — screened instantly in your browser, nothing is uploaded.</p>
+    <textarea id="batchIn" rows="5" placeholder="Kim Jong Un&#10;Vladimir Putin, 1952-10-07, Russia&#10;Alex Ng"></textarea>
+    <div class="fields">
+      <button id="batchBtn">Screen all</button>
+      <label>or CSV file <input id="batchFile" type="file" accept=".csv,.txt" style="width:auto"></label>
+      <button id="batchDl" class="ghostBtn" type="button" disabled>⬇ Download results CSV</button>
+    </div>
+    <div id="batchOut" aria-live="polite"></div>
+  </section>
+
+  <section>
+    <h2>⭐ My monitored names</h2>
+    <p>Saved names are re-screened against the current database every time you open this page, and flagged if their band changes. <small>Stored only in your browser (localStorage) — never sent anywhere.</small></p>
+    <div id="monitorOut" aria-live="polite"></div>
   </section>
 
   <footer>Portfolio demonstration of method — not a production screening system. A match is a lead to verify, never proof of identity. Source, tests and design notes are in the GitHub repository.</footer>
@@ -64,11 +97,24 @@ let WATCHLIST = [["KIM, Jong Un","OFAC SDN","DPRK3","KIM, Jong Un","individual",
 let DATA_NOTE = "Loading real watchlist database…";
 fetch("watchlist.json?v=" + new Date().toISOString().slice(0,10)).then(r=>r.json()).then(d=>{
   WATCHLIST = d.names;
-  DATA_NOTE = `Real database: ${d.names.length.toLocaleString()} names & aliases · ${d.sources} · built ${d.built_at.slice(0,10)}`;
+  DATA_NOTE = `Real database: ${d.names.length.toLocaleString()} names & aliases · ${d.sources} · refreshed ${d.built_at.slice(0,10)}`;
+  const lists = [...new Set(d.names.map(r=>r[1]))];
+  document.getElementById("trustCounts").textContent =
+    `🗄️ ${d.names.length.toLocaleString()} names · ${lists.length} official lists · refreshed ${d.built_at.slice(0,10)}`;
+  const q = new URLSearchParams(location.search);
+  if (q.get("name")) document.getElementById("name").value = q.get("name");
+  if (q.get("dob")) document.getElementById("dob").value = q.get("dob");
+  if (q.get("nat")) document.getElementById("nat").value = q.get("nat");
   document.getElementById("screenBtn").click();
+  renderMonitored();
 }).catch(()=>{ DATA_NOTE="Watchlist database failed to load — showing one sample entry."; });
-const ALIAS = {chen:"chan",wang:"wong",zhang:"cheung",lin:"lam",wu:"ng",guo:"kwok",li:"lee",he:"ho",xie:"tse",liu:"lau",zhou:"chow",liang:"leung",zeng:"tsang",yuan:"yuen"};
-const tokens = s => s.toLowerCase().replace(/[^a-z0-9 ]/g," ").split(/\s+/).filter(Boolean).map(t=>ALIAS[t]||t);
+// Cantonese canonical forms; Mandarin/other romanisations map onto them.
+const ALIAS = {chen:"chan",wang:"wong",zhang:"cheung",lin:"lam",wu:"ng",guo:"kwok",li:"lee",he:"ho",xie:"tse",liu:"lau",zhou:"chow",liang:"leung",zeng:"tsang",yuan:"yuen",
+  huang:"wong",zhou2:"chow",xu:"tsui",sun:"suen",hu:"wu",zhu:"chu",gao:"ko",luo:"law",zheng:"cheng",liang2:"leung",song:"sung",zheng2:"cheng",xie2:"tse",han:"hon",tang:"tong",feng:"fung",yu:"yue",dong:"tung",xiao:"siu",cheng:"ching",cao:"cho",yuan2:"yuen",deng:"tang",xu2:"hui",fu:"foo",shen:"sum",zeng2:"tsang",peng:"pang",lu:"luk",su:"so",lu2:"lo",jiang:"keung",cai:"choi",jia:"ka",ding:"ting",wei:"wai",xue:"sit",ye:"yip",yan:"yim",yu2:"yu",pan:"poon",du:"to",dai:"tai",xia:"ha",zhong:"chung",wang2:"wong",tian:"tin",ren:"yam",jiang2:"kong",fan:"fan",fang:"fong",shi:"si",yao:"yiu",tan:"tam",liao:"liu",zou:"chau",xiong:"hung",jin:"kam",lu3:"luk",hao:"ho",kong:"hung",bai:"pak",cui:"chui",kang:"hong",mao:"mo",qiu:"yau",qin:"chun",jiang3:"cheung",shi2:"sze",gu:"koo",hou:"hau",shao:"siu",meng:"mang",long:"lung",wan:"man",duan:"tuen",lei:"lui",qian:"chin",tang2:"tong",yin:"yan",li2:"lai",yi:"yik",chang:"cheung",wu2:"mo",mo:"mok",he2:"ho",lai:"lai",gong:"kung",wen:"man"};
+// Common Chinese surnames (traditional + simplified) -> Cantonese romanisation.
+const ZH_SURNAME = {"陳":"chan","陈":"chan","黃":"wong","黄":"wong","李":"lee","張":"cheung","张":"cheung","劉":"lau","刘":"lau","楊":"yeung","杨":"yeung","吳":"ng","吴":"ng","周":"chow","徐":"tsui","孫":"suen","孙":"suen","胡":"wu","朱":"chu","高":"ko","林":"lam","何":"ho","郭":"kwok","马":"ma","馬":"ma","羅":"law","罗":"law","梁":"leung","宋":"sung","鄭":"cheng","郑":"cheng","謝":"tse","谢":"tse","韓":"hon","韩":"hon","唐":"tong","馮":"fung","冯":"fung","于":"yue","董":"tung","蕭":"siu","萧":"siu","程":"ching","曹":"cho","袁":"yuen","鄧":"tang","邓":"tang","許":"hui","许":"hui","傅":"foo","沈":"sum","曾":"tsang","彭":"pang","呂":"lui","吕":"lui","蘇":"so","苏":"so","盧":"lo","卢":"lo","蔣":"cheung","蒋":"cheung","蔡":"choi","賈":"ka","贾":"ka","丁":"ting","魏":"wai","薛":"sit","葉":"yip","叶":"yip","閻":"yim","阎":"yim","余":"yu","潘":"poon","杜":"to","戴":"tai","夏":"ha","鍾":"chung","钟":"chung","田":"tin","任":"yam","姜":"keung","范":"fan","方":"fong","石":"sek","姚":"yiu","譚":"tam","谭":"tam","廖":"liu","鄒":"chau","邹":"chau","熊":"hung","金":"kam","陸":"luk","陆":"luk","郝":"ho","孔":"hung","白":"pak","崔":"chui","康":"hong","毛":"mo","邱":"yau","秦":"chun","江":"kong","史":"sze","顧":"koo","顾":"koo","侯":"hau","邵":"siu","孟":"mang","龍":"lung","龙":"lung","萬":"man","万":"man","段":"tuen","雷":"lui","錢":"chin","钱":"chin","湯":"tong","汤":"tong","尹":"wan","黎":"lai","易":"yik","常":"sheung","武":"mo","莫":"mok","賀":"ho","贺":"ho","賴":"lai","赖":"lai","龔":"kung","龚":"kung","文":"man","王":"wong","赵":"chiu","趙":"chiu","钱2":"chin"};
+const tokens = s => [...String(s)].map(ch => ZH_SURNAME[ch] ? " " + ZH_SURNAME[ch] + " " : ch)
+  .join("").toLowerCase().replace(/[^a-z0-9 ]/g," ").split(/\s+/).filter(Boolean).map(t=>ALIAS[t]||t);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function sim(a,b){ if(a===b) return 1; const m=a.length,n=b.length,dp=Array.from({length:m+1},(_,i)=>[i,...Array(n).fill(0)]);
   for(let j=0;j<=n;j++)dp[0][j]=j;
@@ -97,11 +143,8 @@ function parseNationality(remarks) {
   return m ? m[1].trim() : "";
 }
 let CARDS = [], SCREENED = {};
-document.getElementById("screenBtn").onclick = () => {
-  const query = document.getElementById("name").value;
-  const dobIn = document.getElementById("dob").value;
-  const natIn = document.getElementById("nat").value.trim().toLowerCase();
-  SCREENED = { name: query, dob: dobIn, nationality: document.getElementById("nat").value.trim() };
+function screenCards(query, dobIn, natRaw) {
+  const natIn = (natRaw || "").trim().toLowerCase();
   const c = tokens(query);
   const rows = WATCHLIST.map(([name,list,program,entity,type,listed,remarks])=>{
     const w = tokens(name);
@@ -143,6 +186,13 @@ document.getElementById("screenBtn").onclick = () => {
              listed: rs.map(r=>r.listed).find(Boolean) || "",
              remarks: rs.map(r=>r.remarks).sort((a,b)=>b.length-a.length)[0] || "" };
   }).sort((a,b)=>b.score-a.score);
+  return CARDS;
+}
+document.getElementById("screenBtn").onclick = () => {
+  const query = document.getElementById("name").value;
+  const dobIn = document.getElementById("dob").value;
+  SCREENED = { name: query, dob: dobIn, nationality: document.getElementById("nat").value.trim() };
+  CARDS = screenCards(query, dobIn, SCREENED.nationality);
   const shown = CARDS.slice(0, 10);
   document.getElementById("screenOut").innerHTML = (CARDS.length
     ? shown.map((r,i)=>`<div class="match"><span class="band ${band(r.score)}">${band(r.score)}</span> <strong>${esc(r.entity)}</strong><button class="researchBtn" data-idx="${i}" data-target="report-${i}">🔎 Research / details</button><br>
@@ -250,7 +300,84 @@ async function research(btn) {
     btn.disabled = false; btn.textContent = "🔎 Research / details";
   }
 }
+// --- Shareable link ---
+document.getElementById("shareBtn").onclick = async () => {
+  const u = new URL(location.href);
+  u.search = new URLSearchParams({name: document.getElementById("name").value,
+    ...(document.getElementById("dob").value ? {dob: document.getElementById("dob").value} : {}),
+    ...(document.getElementById("nat").value.trim() ? {nat: document.getElementById("nat").value.trim()} : {})}).toString();
+  try { await navigator.clipboard.writeText(u.toString());
+        document.getElementById("shareNote").textContent = "Share link copied: " + u.toString(); }
+  catch { document.getElementById("shareNote").textContent = u.toString(); }
+};
+// --- Saved monitoring (localStorage only) ---
+const MON_KEY = "fincrime-monitored-v1";
+const loadMon = () => { try { return JSON.parse(localStorage.getItem(MON_KEY)) || []; } catch { return []; } };
+const saveMon = m => localStorage.setItem(MON_KEY, JSON.stringify(m));
+const topBand = cards => cards.length ? band(cards[0].score) : "CLEAR";
+document.getElementById("monitorBtn").onclick = () => {
+  const name = document.getElementById("name").value.trim(); if (!name) return;
+  const dob = document.getElementById("dob").value, nat = document.getElementById("nat").value.trim();
+  const cards = screenCards(name, dob, nat);
+  const mon = loadMon().filter(m => m.name.toLowerCase() !== name.toLowerCase());
+  mon.push({name, dob, nat, band: topBand(cards), top: cards[0]?.entity || "", savedAt: new Date().toISOString().slice(0,10)});
+  saveMon(mon); renderMonitored();
+  document.getElementById("shareNote").textContent = `⭐ Monitoring “${name}” (${topBand(cards)}) — re-checked on every visit.`;
+};
+function renderMonitored() {
+  const out = document.getElementById("monitorOut"); const mon = loadMon();
+  if (!mon.length) { out.innerHTML = "<p><small>No monitored names yet — screen a name and click ⭐ Monitor this name.</small></p>"; return; }
+  out.innerHTML = `<table><tr><th>Name</th><th>Saved</th><th>Now</th><th>Top match</th><th></th></tr>` +
+    mon.map((m,i) => {
+      const cards = screenCards(m.name, m.dob, m.nat); const now = topBand(cards);
+      const changed = now !== m.band;
+      return `<tr><td><strong>${esc(m.name)}</strong>${m.dob?` <small>${esc(m.dob)}</small>`:""}</td>
+        <td><span class="band ${m.band}">${m.band}</span> <small>${esc(m.savedAt)}</small></td>
+        <td><span class="band ${now}">${now}</span>${changed?' <span class="changed">⚠️ changed</span>':""}</td>
+        <td>${esc(cards[0]?.entity || "—")}</td>
+        <td><button class="ghostBtn" data-mon-del="${i}">Remove</button></td></tr>`;
+    }).join("") + "</table>";
+  out.querySelectorAll("[data-mon-del]").forEach(b => b.onclick = () => {
+    const m = loadMon(); m.splice(+b.dataset.monDel, 1); saveMon(m); renderMonitored();
+  });
+}
+// --- Batch screening ---
+let BATCH_ROWS = [];
+function parseBatch(text) {
+  return text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+    .filter(l => !/^name\s*[,;]/i.test(l))
+    .map(l => { const [name, dob, nat] = l.split(/[,;\t]/).map(x => (x||"").trim());
+                return {name, dob: /^\d{4}-\d{2}-\d{2}$/.test(dob||"") ? dob : "", nat: nat || ""}; })
+    .filter(r => r.name).slice(0, 500);
+}
+document.getElementById("batchBtn").onclick = () => {
+  const rows = parseBatch(document.getElementById("batchIn").value);
+  BATCH_ROWS = rows.map(r => { const cards = screenCards(r.name, r.dob, r.nat);
+    return {...r, band: topBand(cards), score: cards[0]?.score ?? 0,
+            top: cards[0]?.entity || "", lists: cards[0]?.lists.join("; ") || ""}; });
+  document.getElementById("batchDl").disabled = !BATCH_ROWS.length;
+  document.getElementById("batchOut").innerHTML = BATCH_ROWS.length
+    ? `<p><small>${BATCH_ROWS.length} screened · ${BATCH_ROWS.filter(r=>r.band!=="CLEAR").length} potential matches · ${BATCH_ROWS.filter(r=>r.band==="CLEAR").length} clear</small></p>
+       <table><tr><th>Name</th><th>Band</th><th>Score</th><th>Top match</th><th>Lists</th></tr>` +
+      BATCH_ROWS.map(r => `<tr><td>${esc(r.name)}</td><td><span class="band ${r.band}">${r.band}</span></td>
+        <td>${r.score ? r.score.toFixed(2) : "—"}</td><td>${esc(r.top || "—")}</td><td><small>${esc(r.lists)}</small></td></tr>`).join("") + "</table>"
+    : "<p><small>Paste at least one name first.</small></p>";
+};
+document.getElementById("batchFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  document.getElementById("batchIn").value = await f.text();
+  document.getElementById("batchBtn").click();
+};
+document.getElementById("batchDl").onclick = () => {
+  const csv = "name,dob,nationality,band,score,top_match,lists\n" + BATCH_ROWS.map(r =>
+    [r.name, r.dob, r.nat, r.band, r.score ? r.score.toFixed(2) : "", r.top, r.lists]
+      .map(v => `"${String(v).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+  a.download = "batch-screening-results.csv"; a.click(); URL.revokeObjectURL(a.href);
+};
 document.getElementById("screenBtn").click();
+renderMonitored();
 </script>
 </body>
 </html>
